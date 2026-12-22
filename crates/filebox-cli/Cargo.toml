@@ -1,0 +1,37 @@
+[package]
+name = "filebox-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FileBox command-line control client (fileboxctl)"
+
+# NOTE: this crate opts out of the workspace lint block because its Windows
+# detach helper needs a narrowly-scoped CreateProcessW call (see main.rs).
+[lints.rust]
+unsafe_code = "allow"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[[bin]]
+name = "fileboxctl"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+filebox-core = { path = "../filebox-core" }
+filebox-ipc = { path = "../filebox-ipc" }
+rpassword.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+filebox-daemon = { path = "../filebox-daemon" }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
