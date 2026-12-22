@@ -1,0 +1,700 @@
+//! RPC method dispatch and handlers.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use filebox_core::crypto::key_export::KeyProtection;
+use filebox_core::encoding::hex_encode;
+use filebox_core::repo::VaultRepo;
+use filebox_core::vault::{CreateOptions, VaultManager};
+use filebox_ipc::events::{MountEvent, VaultEvent, EVENT_MOUNT, EVENT_VAULT};
+use filebox_ipc::methods::*;
+use filebox_ipc::protocol::{RpcRequest, RpcResponse};
+use filebox_mount::{Vfs, VfsConfig};
+use rand::rngs::OsRng;
+use rand::RngCore;
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::config::{AppConfig, VaultRecord};
+use crate::error::DaemonError;
+use crate::mount_manager::{mount_platform, serial_from_vault_id, MountManager};
+use crate::state::AppState;
+
+/// Dispatch an RPC request to its handler and build a response.
+pub fn dispatch(state: &Arc<AppState>, request: &RpcRequest) -> RpcResponse {
+    tracing::debug!(method = %request.method, "handling IPC request");
+    match handle_method(state, &request.method, request.params.as_ref()) {
+        Ok(result) => RpcResponse::ok(request.id, result),
+        Err(err) => {
+            let rpc_error = err.to_rpc_error();
+            tracing::debug!(
+                method = %request.method,
+                code = rpc_error.code,
+                kind = ?rpc_error.kind(),
+                "IPC request failed"
+            );
+            RpcResponse::err(request.id, rpc_error)
+        }
+    }
+}
+
+fn handle_method(
+    state: &Arc<AppState>,
+    method: &str,
+    params: Option<&Value>,
+) -> Result<Value, DaemonError> {
+    match method {
+        SYSTEM_PING => handle_ping(state),
+        SYSTEM_SHUTDOWN => {
+            let _: ShutdownParams = parse_params(params)?;
+            state.request_shutdown();
+            Ok(json!({}))
+        }
+        SYSTEM_APP_INFO => handle_app_info(state),
+        VAULT_LIST => handle_vault_list(state),
+        VAULT_CREATE => handle_vault_create(state, parse_params(params)?),
+        VAULT_IMPORT => handle_vault_import(state, parse_params(params)?),
+        VAULT_UNLOCK => handle_vault_unlock(state, parse_params(params)?),
+        VAULT_LOCK => handle_vault_lock(state, parse_params(params)?),
+        VAULT_REMOVE => handle_vault_remove(state, parse_params(params)?),
+        VAULT_STATUS => handle_vault_status(state, parse_params(params)?),
+        MOUNT_MOUNT => handle_mount(state, parse_params(params)?),
+        MOUNT_UNMOUNT => handle_unmount(state, parse_params(params)?),
+        MOUNT_LIST => handle_mount_list(state),
+        KEY_EXPORT => handle_key_export(state, parse_params(params)?),
+        KEY_CHANGE_PASSWORD => handle_key_change_password(state, parse_params(params)?),
+        CONFIG_GET => handle_config_get(state),
+        CONFIG_UPDATE => handle_config_update(state, parse_params(params)?),
+        EVENTS_SUBSCRIBE => {
+            let _: SubscribeParams = parse_params(params)?;
+            Ok(json!({}))
+        }
+        other => Err(DaemonError::UnknownMethod(other.to_string())),
+    }
+}
+
+fn parse_params<T: DeserializeOwned>(params: Option<&Value>) -> Result<T, DaemonError> {
+    let value = match params {
+        None | Some(Value::Null) => json!({}),
+        Some(Value::Object(map)) => Value::Object(map.clone()),
+        Some(_) => {
+            return Err(DaemonError::InvalidParams(
+                "params must be a JSON object".to_string(),
+            ))
+        }
+    };
+    serde_json::from_value(value)
+        .map_err(|err| DaemonError::InvalidParams(format!("invalid params: {err}")))
+}
+
+fn to_json<T: Serialize>(value: &T) -> Result<Value, DaemonError> {
+    serde_json::to_value(value)
+        .map_err(|err| DaemonError::Internal(format!("failed to serialize response: {err}")))
+}
+
+fn now_rfc3339() -> String {
+    OffsetDateTime::now_utc()
+        .format(&Rfc3339)
+        .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
+}
+
+fn absolute_path(input: &str) -> Result<PathBuf, DaemonError> {
+    if input.trim().is_empty() {
+        return Err(DaemonError::InvalidParams(
+            "path must not be empty".to_string(),
+        ));
+    }
+    std::path::absolute(input).map_err(DaemonError::Io)
+}
+
+fn new_mount_id() -> String {
+    let mut bytes = [0u8; 8];
+    OsRng.fill_bytes(&mut bytes);
+    hex_encode(&bytes)
+}
+
+fn lock_admin(state: &AppState) -> std::sync::MutexGuard<'_, ()> {
+    state.admin_lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn handle_ping(state: &AppState) -> Result<Value, DaemonError> {
+    to_json(&PingResult {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        pid: std::process::id(),
+        uptime_secs: state.uptime_secs(),
+    })
+}
+
+fn handle_app_info(state: &AppState) -> Result<Value, DaemonError> {
+    let paths = state.paths();
+    to_json(&AppInfoResult {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        home: paths.root().to_string_lossy().into_owned(),
+        config_dir: paths.config_dir().to_string_lossy().into_owned(),
+        logs_dir: paths.logs_dir().to_string_lossy().into_owned(),
+        run_dir: paths.run_dir().to_string_lossy().into_owned(),
+        data_dir: paths.data_dir().to_string_lossy().into_owned(),
+        socket: state.endpoint().to_string(),
+    })
+}
+
+fn vault_summary(record: &VaultRecord, unlocked: bool, mounts: &MountManager) -> VaultSummary {
+    VaultSummary {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        storage_path: record.storage_path.clone(),
+        created_at: record.created_at.clone(),
+        locked: !unlocked,
+        mounts: mounts.list_for_vault(&record.id),
+    }
+}
+
+fn handle_vault_list(state: &Arc<AppState>) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+    let summaries: Vec<VaultSummary> = vaults
+        .records
+        .iter()
+        .map(|record| vault_summary(record, vaults.is_unlocked(&record.id), &mounts))
+        .collect();
+    to_json(&summaries)
+}
+
+fn register_created_vault(
+    state: &AppState,
+    session: filebox_core::vault::VaultSession,
+    name: String,
+    storage: PathBuf,
+) -> Result<VaultSummary, DaemonError> {
+    let vault_id = session.vault_id().to_string();
+    let created_at = session.config().created_at.clone();
+    let record = VaultRecord {
+        id: vault_id.clone(),
+        name,
+        storage_path: storage.to_string_lossy().into_owned(),
+        created_at,
+        last_mounted_at: None,
+        remember_in_keyring: false,
+    };
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    if vaults.record(&vault_id).is_some() {
+        return Err(DaemonError::business(
+            "VAULT_ALREADY_EXISTS",
+            "vault is already registered",
+        ));
+    }
+    vaults.records.push(record.clone());
+    vaults.insert_session(vault_id.clone(), Arc::new(session));
+    if let Err(err) = vaults.save(&state.paths) {
+        vaults.records.retain(|r| r.id != vault_id);
+        vaults.remove_session(&vault_id);
+        return Err(err);
+    }
+    let summary = VaultSummary {
+        id: record.id.clone(),
+        name: record.name.clone(),
+        storage_path: record.storage_path.clone(),
+        created_at: record.created_at.clone(),
+        locked: false,
+        mounts: Vec::new(),
+    };
+    drop(vaults);
+    state.events.publish(
+        EVENT_VAULT,
+        &VaultEvent {
+            vault_id,
+            state: "unlocked".to_string(),
+            error: None,
+        },
+    );
+    Ok(summary)
+}
+
+fn handle_vault_create(
+    state: &Arc<AppState>,
+    params: VaultCreateParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage = absolute_path(&params.storage_path)?;
+    let options = CreateOptions {
+        kdf: params.kdf,
+        ..CreateOptions::default()
+    };
+    let session = VaultManager::create(&storage, &params.password, options)?;
+    let summary = register_created_vault(state, session, params.name, storage)?;
+    to_json(&summary)
+}
+
+fn handle_vault_import(
+    state: &Arc<AppState>,
+    params: VaultImportParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage = absolute_path(&params.storage_path)?;
+    let key_path = absolute_path(&params.key_file_path)?;
+    let options = CreateOptions {
+        kdf: params.kdf,
+        ..CreateOptions::default()
+    };
+    let session = VaultManager::import_key_file(
+        &storage,
+        &key_path,
+        params.key_passphrase.as_deref(),
+        &params.new_password,
+        options,
+    )?;
+    let summary = register_created_vault(state, session, params.name, storage)?;
+    to_json(&summary)
+}
+
+fn handle_vault_unlock(
+    state: &Arc<AppState>,
+    params: VaultUnlockParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(record) = vaults.record(&params.vault_id) else {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        };
+        if vaults.is_unlocked(&params.vault_id) {
+            return to_json(&VaultUnlockResult { mountable: true });
+        }
+        PathBuf::from(&record.storage_path)
+    };
+    let session = VaultManager::unlock(&storage, &params.password)?;
+    if session.vault_id().to_string() != params.vault_id {
+        return Err(DaemonError::business(
+            "VAULT_ID_MISMATCH",
+            "vault id does not match storage",
+        ));
+    }
+    {
+        let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        vaults.insert_session(params.vault_id.clone(), Arc::new(session));
+    }
+    state.events.publish(
+        EVENT_VAULT,
+        &VaultEvent {
+            vault_id: params.vault_id,
+            state: "unlocked".to_string(),
+            error: None,
+        },
+    );
+    to_json(&VaultUnlockResult { mountable: true })
+}
+
+fn handle_vault_lock(state: &Arc<AppState>, params: VaultIdParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    {
+        let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+        if mounts.has_mount_for_vault(&params.vault_id) {
+            return Err(DaemonError::business(
+                "VAULT_MOUNTED",
+                "unmount all mounts before locking the vault",
+            ));
+        }
+    }
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    if vaults.record(&params.vault_id).is_none() {
+        return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+    }
+    let removed = vaults.remove_session(&params.vault_id);
+    drop(vaults);
+    if removed.is_some() {
+        state.events.publish(
+            EVENT_VAULT,
+            &VaultEvent {
+                vault_id: params.vault_id,
+                state: "locked".to_string(),
+                error: None,
+            },
+        );
+    }
+    Ok(json!({}))
+}
+
+fn handle_vault_remove(
+    state: &Arc<AppState>,
+    params: VaultRemoveParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    {
+        let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+        if mounts.has_mount_for_vault(&params.vault_id) {
+            return Err(DaemonError::business(
+                "VAULT_MOUNTED",
+                "unmount all mounts before removing the vault",
+            ));
+        }
+    }
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(record) = vaults.record(&params.vault_id).cloned() else {
+        return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+    };
+    vaults.records.retain(|r| r.id != params.vault_id);
+    vaults.remove_session(&params.vault_id);
+    if let Err(err) = vaults.save(&state.paths) {
+        vaults.records.push(record.clone());
+        return Err(err);
+    }
+    drop(vaults);
+    if params.delete_data {
+        std::fs::remove_dir_all(&record.storage_path)?;
+    }
+    state.events.publish(
+        EVENT_VAULT,
+        &VaultEvent {
+            vault_id: params.vault_id,
+            state: "removed".to_string(),
+            error: None,
+        },
+    );
+    Ok(json!({}))
+}
+
+fn handle_vault_status(state: &Arc<AppState>, params: VaultIdParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    if vaults.record(&params.vault_id).is_none() {
+        return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+    }
+    let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+    to_json(&VaultStatusResult {
+        locked: !vaults.is_unlocked(&params.vault_id),
+        mounts: mounts.list_for_vault(&params.vault_id),
+        syncs: Vec::new(),
+    })
+}
+
+fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let config = state
+        .config
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let session = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        if vaults.record(&params.vault_id).is_none() {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        }
+        vaults.session(&params.vault_id).ok_or_else(|| {
+            DaemonError::business("VAULT_LOCKED", "vault must be unlocked before mounting")
+        })?
+    };
+    let mount_point = params.mount_point.trim().to_string();
+    if mount_point.is_empty() {
+        return Err(DaemonError::InvalidParams(
+            "mount_point must not be empty".to_string(),
+        ));
+    }
+    {
+        let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+        if mounts.is_mount_point_used(&mount_point) {
+            return Err(DaemonError::business(
+                "MOUNT_POINT_BUSY",
+                "mount point is already in use",
+            ));
+        }
+    }
+
+    let vfs_config = VfsConfig {
+        uid: config.mount.default_uid,
+        gid: config.mount.default_gid,
+        read_only: params.read_only,
+        attr_ttl: Duration::from_millis(config.general.attr_ttl_ms),
+        ..VfsConfig::default()
+    };
+    let repo = VaultRepo::from_arc(session);
+    let vfs = Arc::new(Vfs::new(repo, vfs_config));
+    let serial = serial_from_vault_id(&params.vault_id);
+    let runtime = mount_platform(
+        vfs,
+        &mount_point,
+        params.read_only,
+        params.allow_other,
+        "FileBox",
+        serial,
+    )?;
+
+    let mount_id = new_mount_id();
+    let started_at = now_rfc3339();
+    let info = MountInfo {
+        mount_id: mount_id.clone(),
+        vault_id: params.vault_id.clone(),
+        mount_point: mount_point.clone(),
+        read_only: params.read_only,
+        status: MountStatus::Mounted,
+        started_at: started_at.clone(),
+        error: None,
+    };
+    {
+        let mut mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+        mounts.insert(info.clone(), runtime);
+    }
+    {
+        let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(record) = vaults.record_mut(&params.vault_id) {
+            record.last_mounted_at = Some(started_at);
+            if let Err(err) = vaults.save(&state.paths) {
+                tracing::warn!(error = %err, "failed to persist last_mounted_at");
+            }
+        }
+    }
+    state.events.publish(
+        EVENT_MOUNT,
+        &MountEvent {
+            mount_id: mount_id.clone(),
+            vault_id: params.vault_id,
+            status: MountStatus::Mounted,
+            mount_point,
+            error: None,
+        },
+    );
+    to_json(&info)
+}
+
+fn handle_unmount(state: &Arc<AppState>, params: MountIdParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+    let index = mounts
+        .find_index(&params.mount_id)
+        .ok_or_else(|| DaemonError::business("NOT_FOUND", "mount not found"))?;
+    let unmount_result = mounts
+        .get(index)
+        .map(|entry| entry.runtime.unmount())
+        .unwrap_or_else(|| Err("mount disappeared".to_string()));
+    match unmount_result {
+        Ok(()) => {
+            let removed = mounts
+                .remove(index)
+                .ok_or_else(|| DaemonError::business("NOT_FOUND", "mount not found"))?;
+            let mut info = removed.info.clone();
+            info.status = MountStatus::Stopped;
+            info.error = None;
+            drop(mounts);
+            drop(removed);
+            state.events.publish(
+                EVENT_MOUNT,
+                &MountEvent {
+                    mount_id: info.mount_id,
+                    vault_id: info.vault_id,
+                    status: MountStatus::Stopped,
+                    mount_point: info.mount_point,
+                    error: None,
+                },
+            );
+            Ok(json!({}))
+        }
+        Err(message) => {
+            let (vault_id, mount_point) = if let Some(entry) = mounts.get_mut(index) {
+                entry.info.status = MountStatus::Error;
+                entry.info.error = Some(message.clone());
+                (entry.info.vault_id.clone(), entry.info.mount_point.clone())
+            } else {
+                (String::new(), String::new())
+            };
+            drop(mounts);
+            state.events.publish(
+                EVENT_MOUNT,
+                &MountEvent {
+                    mount_id: params.mount_id,
+                    vault_id,
+                    status: MountStatus::Error,
+                    mount_point,
+                    error: Some(message.clone()),
+                },
+            );
+            Err(DaemonError::business(
+                "MOUNT_UNMOUNT_FAILED",
+                format!("failed to unmount: {message}"),
+            ))
+        }
+    }
+}
+
+fn handle_mount_list(state: &Arc<AppState>) -> Result<Value, DaemonError> {
+    let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+    to_json(&mounts.list())
+}
+
+fn handle_key_export(state: &Arc<AppState>, params: KeyExportParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let protection = match params.protection.as_str() {
+        "passphrase" => KeyProtection::Passphrase,
+        "none" => {
+            if !params.confirm_insecure {
+                return Err(DaemonError::InvalidParams(
+                    "unprotected key export requires confirm_insecure=true".to_string(),
+                ));
+            }
+            KeyProtection::None
+        }
+        other => {
+            return Err(DaemonError::InvalidParams(format!(
+                "invalid protection '{other}' (expected 'passphrase' or 'none')"
+            )))
+        }
+    };
+    if matches!(protection, KeyProtection::Passphrase)
+        && params
+            .passphrase
+            .as_deref()
+            .map(|value| value.is_empty())
+            .unwrap_or(true)
+    {
+        return Err(DaemonError::InvalidParams(
+            "passphrase is required for protected key export".to_string(),
+        ));
+    }
+    let session = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        if vaults.record(&params.vault_id).is_none() {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        }
+        vaults.session(&params.vault_id).ok_or_else(|| {
+            DaemonError::business("VAULT_LOCKED", "vault must be unlocked for key export")
+        })?
+    };
+    let out_path = absolute_path(&params.out_path)?;
+    let outcome = VaultManager::export_key(
+        &session,
+        &out_path,
+        protection,
+        params.passphrase.as_deref(),
+    )?;
+    to_json(&KeyExportResult {
+        path: outcome.path.to_string_lossy().into_owned(),
+        checksum: outcome.checksum,
+    })
+}
+
+fn handle_key_change_password(
+    state: &Arc<AppState>,
+    params: KeyChangePasswordParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(record) = vaults.record(&params.vault_id) else {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        };
+        PathBuf::from(&record.storage_path)
+    };
+    VaultManager::change_password(&storage, &params.old_password, &params.new_password)?;
+    Ok(json!({}))
+}
+
+fn handle_config_get(state: &Arc<AppState>) -> Result<Value, DaemonError> {
+    let config = state.config.read().unwrap_or_else(|e| e.into_inner());
+    to_json(&config.to_get_result())
+}
+
+fn handle_config_update(
+    state: &Arc<AppState>,
+    params: ConfigUpdateParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut config = state.config.write().unwrap_or_else(|e| e.into_inner());
+    apply_config_update(&mut config, &params);
+    config.save(&state.paths)?;
+    to_json(&config.to_get_result())
+}
+
+fn apply_config_update(config: &mut AppConfig, params: &ConfigUpdateParams) {
+    if let Some(language) = &params.language {
+        config.general.language = language.clone();
+    }
+    if let Some(log_level) = &params.log_level {
+        config.general.log_level = log_level.clone();
+    }
+    if let Some(attr_ttl_ms) = params.attr_ttl_ms {
+        config.general.attr_ttl_ms = attr_ttl_ms;
+    }
+    if let Some(uid) = params.mount_default_uid {
+        config.mount.default_uid = uid;
+    }
+    if let Some(gid) = params.mount_default_gid {
+        config.mount.default_gid = gid;
+    }
+    if let Some(enabled) = params.web_enabled {
+        config.web.enabled = enabled;
+    }
+    if let Some(bind) = &params.web_bind {
+        config.web.bind = bind.clone();
+    }
+    if let Some(port) = params.web_port {
+        config.web.port = port;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn params_parsing_and_serialization() {
+        let params: MountParams = parse_params(Some(&json!({
+            "vault_id": "v1", "mount_point": "X:"
+        })))
+        .unwrap();
+        assert_eq!(params.vault_id, "v1");
+        assert!(parse_params::<MountParams>(Some(&json!([]))).is_err());
+
+        let empty: ShutdownParams = parse_params(None).unwrap();
+        assert!(!empty.force);
+        let json = to_json(&PingResult {
+            version: "1.0".into(),
+            pid: 1,
+            uptime_secs: 2,
+        })
+        .unwrap();
+        assert_eq!(json["pid"], 1);
+    }
+
+    #[test]
+    fn config_update_applies_fields() {
+        let mut config = AppConfig::default();
+        apply_config_update(
+            &mut config,
+            &ConfigUpdateParams {
+                language: Some("en-US".into()),
+                log_level: Some("debug".into()),
+                attr_ttl_ms: Some(250),
+                mount_default_uid: Some(1001),
+                mount_default_gid: Some(1002),
+                web_enabled: Some(false),
+                web_bind: Some("127.0.0.2".into()),
+                web_port: Some(25000),
+            },
+        );
+        let view = config.to_get_result();
+        assert_eq!(view.language, "en-US");
+        assert_eq!(view.log_level, "debug");
+        assert_eq!(view.attr_ttl_ms, 250);
+        assert_eq!(view.mount_default_uid, 1001);
+        assert_eq!(view.mount_default_gid, 1002);
+        assert!(!view.web_enabled);
+        assert_eq!(view.web_bind, "127.0.0.2");
+        assert_eq!(view.web_port, 25000);
+    }
+
+    #[test]
+    fn mount_id_and_timestamp_helpers() {
+        let id = new_mount_id();
+        assert_eq!(id.len(), 16);
+        assert!(id.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(id, new_mount_id());
+        assert!(now_rfc3339().ends_with('Z'));
+        assert!(absolute_path("   ").is_err());
+        assert!(absolute_path("some/path").unwrap().is_absolute());
+    }
+}

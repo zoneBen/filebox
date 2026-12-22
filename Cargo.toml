@@ -6,6 +6,7 @@ members = [
   "crates/filebox-mount",
   "crates/filebox-mount-fuse",
   "crates/filebox-mount-win",
+  "crates/filebox-daemon",
 ]
 
 [workspace.package]
