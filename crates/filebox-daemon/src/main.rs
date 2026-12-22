@@ -6,8 +6,9 @@ use std::sync::Arc;
 use clap::Parser;
 use filebox_core::config::AppPaths;
 use filebox_daemon::config::AppConfig;
-use filebox_daemon::{AppState, Daemon};
+use filebox_daemon::{AppState, Daemon, DaemonWebBackend};
 use filebox_ipc::IpcEndpoint;
+use filebox_web::{WebServer, WebServerConfig};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::EnvFilter;
@@ -88,6 +89,8 @@ async fn run(paths: AppPaths, endpoint: IpcEndpoint) -> std::io::Result<()> {
         "fileboxd started"
     );
 
+    let web_task = start_web_server(&state).await?;
+
     let signal_state = state.clone();
     let signal_task = tokio::spawn(async move {
         wait_for_signal().await;
@@ -97,7 +100,62 @@ async fn run(paths: AppPaths, endpoint: IpcEndpoint) -> std::io::Result<()> {
 
     let result = daemon.run().await;
     signal_task.abort();
+    if let Some(task) = web_task {
+        match tokio::time::timeout(std::time::Duration::from_secs(2), task).await {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                if err.is_panic() {
+                    tracing::warn!("web server task panicked");
+                }
+            }
+            Err(_) => tracing::warn!("web server did not stop within timeout"),
+        }
+    }
     result
+}
+
+async fn start_web_server(
+    state: &Arc<AppState>,
+) -> std::io::Result<Option<tokio::task::JoinHandle<()>>> {
+    let config = state.config_snapshot();
+    if !config.web.enabled {
+        tracing::info!("built-in web UI disabled by configuration");
+        return Ok(None);
+    }
+    let paths = state.paths().clone();
+    let token_file = {
+        let configured = std::path::PathBuf::from(&config.web.token_file);
+        if configured.is_absolute() {
+            configured
+        } else {
+            paths.root().join(configured)
+        }
+    };
+    let web_config = WebServerConfig {
+        bind: config.web.bind.clone(),
+        port: config.web.port,
+        token_file,
+        data_dir: paths.data_dir(),
+    };
+    let web = WebServer::bind(web_config, Arc::new(DaemonWebBackend::new(state.clone())))
+        .await
+        .map_err(|err| {
+            tracing::error!(error = %err, "failed to start built-in web UI");
+            err
+        })?;
+    let addr = web.local_addr();
+    let port_path = paths.run_dir().join("web.port");
+    if let Err(err) = std::fs::write(&port_path, format!("{}\n", addr.port())) {
+        tracing::warn!(error = %err, path = %port_path.display(), "failed to write web.port");
+    }
+    tracing::info!(address = %addr, "built-in web UI listening on http://{addr}/");
+    let shutdown_rx = state.shutdown_receiver();
+    let task = tokio::spawn(async move {
+        if let Err(err) = web.run(shutdown_rx).await {
+            tracing::error!(error = %err, "web server stopped with error");
+        }
+    });
+    Ok(Some(task))
 }
 
 async fn wait_for_signal() {

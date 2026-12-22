@@ -69,6 +69,10 @@ enum Command {
         #[command(subcommand)]
         command: DaemonCommand,
     },
+    /// Print the local browser login URL with the current Web UI token
+    WebUrl,
+    /// Print the current Web UI login token
+    WebToken,
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,6 +183,16 @@ async fn run(mut cli: Cli) -> Result<()> {
         Command::Status => print_status(&cli).await,
         Command::Key { command } => run_key(&cli, command).await,
         Command::Daemon { command } => run_daemon(&cli, command).await,
+        Command::WebUrl => {
+            let url = web_login_url(&cli)?;
+            println!("{url}");
+            Ok(())
+        }
+        Command::WebToken => {
+            let (_, token) = read_web_token(&cli)?;
+            println!("{token}");
+            Ok(())
+        }
     }
 }
 
@@ -210,6 +224,7 @@ async fn run_vault(cli: &Cli, command: VaultCommand) -> Result<()> {
                 name,
                 storage_path,
                 key_file_path,
+                key_content: None,
                 key_passphrase,
                 new_password,
                 kdf: None,
@@ -531,6 +546,120 @@ fn resolve_endpoint(cli: &Cli, paths: &AppPaths) -> IpcEndpoint {
         Some(socket) => IpcEndpoint::from_string(socket.clone()),
         None => IpcEndpoint::default_for_paths(paths),
     }
+}
+
+struct WebSettings {
+    paths: AppPaths,
+    enabled: bool,
+    bind: String,
+    port: u16,
+    token_file: PathBuf,
+}
+
+impl WebSettings {
+    fn token_path(&self) -> PathBuf {
+        let configured = Path::new(&self.token_file);
+        if configured.is_absolute() {
+            configured.to_path_buf()
+        } else {
+            self.paths.root().join(configured)
+        }
+    }
+}
+
+fn load_web_settings(cli: &Cli) -> Result<WebSettings> {
+    let paths = resolve_paths(cli);
+    let config_path = paths.config_dir().join("config.toml");
+    let text = match std::fs::read_to_string(&config_path) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(err) => return Err(err.into()),
+    };
+    let value: toml::Value = if text.trim().is_empty() {
+        toml::Value::Table(Default::default())
+    } else {
+        toml::from_str(&text)
+            .map_err(|err| CliError::Message(format!("invalid config.toml: {err}")))?
+    };
+    let web = value.get("web").and_then(toml::Value::as_table);
+    let enabled = web
+        .and_then(|table| table.get("enabled"))
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(true);
+    let bind = web
+        .and_then(|table| table.get("bind"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let port_value = web
+        .and_then(|table| table.get("port"))
+        .and_then(toml::Value::as_integer)
+        .unwrap_or(24119);
+    let port = u16::try_from(port_value)
+        .map_err(|_| CliError::Message("web.port in config.toml is out of range".to_string()))?;
+    let token_file = web
+        .and_then(|table| table.get("token_file"))
+        .and_then(toml::Value::as_str)
+        .unwrap_or("config/web.token")
+        .to_string();
+    Ok(WebSettings {
+        paths,
+        enabled,
+        bind,
+        port,
+        token_file: PathBuf::from(token_file),
+    })
+}
+
+fn read_web_token(cli: &Cli) -> Result<(WebSettings, String)> {
+    let settings = load_web_settings(cli)?;
+    let path = settings.token_path();
+    let token = std::fs::read_to_string(&path)
+        .map_err(|err| {
+            CliError::Message(format!(
+                "web token is not available at {} (is fileboxd running?): {err}",
+                path.display()
+            ))
+        })?
+        .trim()
+        .to_string();
+    if token.is_empty() {
+        return Err(CliError::Message(format!(
+            "web token file {} is empty",
+            path.display()
+        )));
+    }
+    Ok((settings, token))
+}
+
+fn web_login_url(cli: &Cli) -> Result<String> {
+    let (settings, token) = read_web_token(cli)?;
+    if !settings.enabled {
+        return Err(CliError::Message(
+            "built-in web UI is disabled in config.toml (web.enabled = false)".to_string(),
+        ));
+    }
+    let port_path = settings.paths.run_dir().join("web.port");
+    let actual_port = match std::fs::read_to_string(&port_path) {
+        Ok(text) => text.trim().parse::<u16>().ok().filter(|port| *port != 0),
+        Err(_) => None,
+    };
+    let port = actual_port.unwrap_or(settings.port);
+    if port == 0 {
+        return Err(CliError::Message(
+            "web server has not reported a port yet (is fileboxd running?)".to_string(),
+        ));
+    }
+    let host = if settings.bind.eq_ignore_ascii_case("localhost") {
+        "localhost".to_string()
+    } else {
+        match settings.bind.parse::<std::net::IpAddr>() {
+            Ok(std::net::IpAddr::V6(ip)) => format!("[{ip}]"),
+            Ok(ip) => ip.to_string(),
+            Err(_) => settings.bind.clone(),
+        }
+    };
+    Ok(format!("http://{host}:{port}/?token={token}"))
 }
 
 async fn connect_client(cli: &Cli, auto_start: bool) -> Result<(IpcClient, AppPaths, IpcEndpoint)> {

@@ -60,7 +60,7 @@ impl Default for GeneralConfig {
     }
 }
 
-/// Built-in Web UI settings (server implemented in M4.5).
+/// Built-in Web UI settings (served by `filebox-web` inside the daemon).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WebConfig {

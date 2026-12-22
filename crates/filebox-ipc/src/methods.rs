@@ -127,7 +127,13 @@ pub struct VaultRegisterParams {
 pub struct VaultImportParams {
     pub name: String,
     pub storage_path: String,
+    /// Path to a `.fbkey` file on the daemon host. May be empty when
+    /// `key_content` (browser upload) is supplied instead.
+    #[serde(default)]
     pub key_file_path: String,
+    /// Raw `.fbkey` JSON content uploaded by the browser UI (max 1 MiB).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key_passphrase: Option<String>,
     pub new_password: String,

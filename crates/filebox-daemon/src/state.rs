@@ -56,6 +56,14 @@ impl AppState {
         &self.endpoint
     }
 
+    /// Clone of the current global configuration.
+    pub fn config_snapshot(&self) -> AppConfig {
+        self.config
+            .read()
+            .unwrap_or_else(|err| err.into_inner())
+            .clone()
+    }
+
     /// Event broadcast bus.
     pub fn events(&self) -> &EventBus {
         &self.events

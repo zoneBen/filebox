@@ -331,6 +331,7 @@ async fn key_export_import_between_daemons() {
         name: "Imported".into(),
         storage_path: storage_b.to_string_lossy().into_owned(),
         key_file_path: key_path.to_string_lossy().into_owned(),
+        key_content: None,
         key_passphrase: None,
         new_password: "imported-password".into(),
         kdf: Some(fast_kdf()),

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use filebox_core::crypto::key_export::KeyProtection;
 use filebox_core::encoding::hex_encode;
+use filebox_core::repo::temp::write_atomic;
 use filebox_core::repo::VaultRepo;
 use filebox_core::vault::{CreateOptions, VaultManager};
 use filebox_ipc::events::{MountEvent, VaultEvent, EVENT_MOUNT, EVENT_VAULT};
@@ -285,24 +286,55 @@ fn handle_vault_register(
     to_json(&summary)
 }
 
+const MAX_KEY_CONTENT_BYTES: usize = 1024 * 1024;
+
+fn write_uploaded_key(state: &AppState, content: &str) -> Result<PathBuf, DaemonError> {
+    if content.len() > MAX_KEY_CONTENT_BYTES {
+        return Err(DaemonError::InvalidParams(
+            "key_content is too large (max 1 MiB)".to_string(),
+        ));
+    }
+    let dir = state.paths().data_dir().join("tmp");
+    std::fs::create_dir_all(&dir)?;
+    let mut suffix = [0u8; 16];
+    OsRng.fill_bytes(&mut suffix);
+    let path = dir.join(format!("import-{}.fbkey", hex_encode(&suffix)));
+    write_atomic(&path, content.as_bytes())?;
+    Ok(path)
+}
+
 fn handle_vault_import(
     state: &Arc<AppState>,
     params: VaultImportParams,
 ) -> Result<Value, DaemonError> {
     let _admin = lock_admin(state);
     let storage = absolute_path(&params.storage_path)?;
-    let key_path = absolute_path(&params.key_file_path)?;
+    let (key_path, uploaded) = match params.key_content.as_deref() {
+        Some(content) => {
+            if !params.key_file_path.trim().is_empty() {
+                return Err(DaemonError::InvalidParams(
+                    "provide either key_file_path or key_content, not both".to_string(),
+                ));
+            }
+            (write_uploaded_key(state, content)?, true)
+        }
+        None => (absolute_path(&params.key_file_path)?, false),
+    };
     let options = CreateOptions {
         kdf: params.kdf,
         ..CreateOptions::default()
     };
-    let session = VaultManager::import_key_file(
+    let import_result = VaultManager::import_key_file(
         &storage,
         &key_path,
         params.key_passphrase.as_deref(),
         &params.new_password,
         options,
-    )?;
+    );
+    if uploaded {
+        let _ = std::fs::remove_file(&key_path);
+    }
+    let session = import_result?;
     let summary = register_created_vault(state, session, params.name, storage)?;
     to_json(&summary)
 }
@@ -655,6 +687,9 @@ fn handle_config_update(
     state: &Arc<AppState>,
     params: ConfigUpdateParams,
 ) -> Result<Value, DaemonError> {
+    if let Some(bind) = &params.web_bind {
+        filebox_web::parse_loopback_bind(bind).map_err(DaemonError::InvalidParams)?;
+    }
     let _admin = lock_admin(state);
     let mut config = state.config.write().unwrap_or_else(|e| e.into_inner());
     apply_config_update(&mut config, &params);
