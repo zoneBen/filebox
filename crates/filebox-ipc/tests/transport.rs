@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use filebox_ipc::codec::{decode_frame, read_frame, write_frame, MAX_FRAME_LEN};
@@ -8,6 +9,7 @@ use serde_json::{json, Value};
 use tokio::io::BufReader;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+#[cfg(windows)]
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn unique_endpoint() -> (tempfile::TempDir, IpcEndpoint) {
