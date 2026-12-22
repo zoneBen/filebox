@@ -92,6 +92,8 @@ install -m 0644 packaging/systemd/fileboxd.service.in "$STAGE/package/systemd/fi
 install -m 0644 packaging/linux/config.toml.example "$STAGE/config/config.toml.example"
 install -m 0755 packaging/linux/install.sh "$STAGE/install.sh"
 install -m 0755 packaging/linux/uninstall.sh "$STAGE/uninstall.sh"
+if [[ -f docs/12-user-manual.md ]]; then install -m 0644 docs/12-user-manual.md "$STAGE/USER-GUIDE.md"; fi
+if [[ -f SECURITY.md ]]; then install -m 0644 SECURITY.md "$STAGE/SECURITY.md"; fi
 for f in README.md LICENSE LICENSE-MIT LICENSE-APACHE; do
   if [[ -f "$f" ]]; then install -m 0644 "$f" "$STAGE/$f"; fi
 done

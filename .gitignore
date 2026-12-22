@@ -2,6 +2,7 @@ target/
 dist/
 node_modules/
 apps/desktop/src-tauri/gen/schemas/
+apps/desktop/src-tauri/binaries/
 apps/web/dist/
 .DS_Store
 Thumbs.db

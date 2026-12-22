@@ -2,6 +2,7 @@ version = 1
 
 [general]
 language = "zh-CN"
+start_on_login = false
 log_level = "info"
 attr_ttl_ms = 1000
 
@@ -9,6 +10,7 @@ attr_ttl_ms = 1000
 enabled = true
 bind = "127.0.0.1"
 port = 24119
+token_file = "config/web.token"
 
 [mount]
 default_uid = 1000
