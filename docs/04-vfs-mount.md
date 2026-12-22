@@ -156,7 +156,9 @@ pub trait VfsOps {
 
 ## 7. Dokan 适配（Windows）
 
-- 使用 Dokan2（`dokan` crate 或 `dokan-sys` 安全封装，需评估 crate 活跃度；备选直接调用 dokan2.dll C API）。运行前提：系统安装 Dokan 驱动（安装器检测并引导安装）。
+- 实现采用 `dokan 0.3.1`（Dokan2 0.3.1+dokan206 封装，链接系统 `dokan2.dll`，运行时依赖已安装的 Dokan2 驱动）。驱动检测检查 `System32\drivers\dokan2.sys` 与 `System32\dokan2.dll`，缺失时返回 `MOUNT_DRIVER_MISSING`。
+- 挂载后由 `filebox-mount-win` 将 Create/Read/Write/Find/Delete/Move/GetInfo/SetInfo/SetEndOfFile/SetAllocationSize/SetFileTime/DiskFreeSpace/Volume/Cleanup/Close 回调转换为 `VfsOps`；挂载参数设置 `CASE_SENSITIVE` 与只读 `WRITE_PROTECT`，文件索引使用 VFS inode，卷标默认 `FileBox`、序列号由 `vault_id` 前 4 字节派生。
+- Windows 真机 Dokan 挂载读写/重命名/删除/只读/卸载由 `crates/filebox-daemon/tests/mount_integration.rs` 覆盖。
 - 挂载参数：`MountPoint = "X:\"` 或空目录；`Options = FILEBOX`（自定义文件系统名 `FileBox`）；`Timeout` 默认 60s；分配单元大小 4096；`WriteProtection` 对应只读挂载。
 - 需要实现的核心回调：
   - `create_file`：路径归一化（`CreateOptions` 区分目录/文件、打开/创建/覆盖/追加、读写访问），返回句柄与上下文。

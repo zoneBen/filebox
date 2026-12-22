@@ -163,9 +163,11 @@ crates/filebox-mount-fuse/src/
 crates/filebox-mount-win/src/
 ├── lib.rs
 ├── fs.rs                  # Dokan2 FileSystemHandler 实现（Create/Read/Write/
-│                          #   GetFileInfo/FindFiles/Delete/Move/SetFileInfo 等）
-├── mount.rs               # Dokan 初始化、盘符/挂载点管理、卸载
-└── winerr.rs              # CoreError → NTSTATUS / Win32 错误码映射
+│                          #   GetFileInfo/FindFiles/Delete/Move/SetEndOfFile/
+│                          #   SetFileTime/GetDiskFreeSpace/Volume/Cleanup/Close）
+├── mount.rs               # Dokan 初始化、盘符/挂载点管理、卸载、驱动检测
+├── path.rs                # Windows 路径规范化与 VFS 路径/父目录解析
+└── winerr.rs              # VfsError / CoreError → NTSTATUS 映射
 ```
 
 ## 7. crates/filebox-sync
@@ -233,17 +235,19 @@ crates/filebox-ipc/src/
 
 ```text
 crates/filebox-daemon/src/
-├── main.rs                # clap 参数解析、日志初始化、启动运行时
+├── main.rs                # clap 参数解析、日志初始化/滚动日志、信号处理
 ├── lib.rs
-├── daemon.rs              # 主循环、命令分发、事件广播
-├── state.rs               # AppState：配置、vaults、mounts、sync jobs
+├── daemon.rs              # 单实例锁、IPC 监听循环、连接任务、事件转发、优雅退出
+├── state.rs               # AppState：配置、vaults、mounts、事件总线、shutdown 清理
+├── config.rs              # config.toml、vaults.json 模型与原子读写
 ├── vault_registry.rs      # 已注册保险箱与解锁会话管理
-├── mount_manager.rs       # 调用平台挂载 crate、记录挂载状态
-├── sync_manager.rs        # 每个 (vault, remote) 的同步任务
-├── handlers/              # RPC 方法实现（vault/mount/sync/key/system）
-├── events.rs              # 事件订阅与广播
-└── shutdown.rs            # 优雅退出：flush 句柄 → 卸载 → 停止同步 → 关库
+├── mount_manager.rs       # 平台挂载/卸载调度、挂载点去重、状态记录
+├── handlers.rs            # RPC 方法分发与实现（vault/mount/key/config/system）
+├── events.rs              # EventBus（tokio broadcast）
+└── error.rs               # DaemonError → JSON-RPC 错误码/kind 映射
 ```
+
+> M3 已实现：vault/mount/key/config/system/events 方法；`sync.*` 同步方法与 `remember` keyring 持久化分别在 M5 / 后续安全加固中接入。
 
 ## 10. crates/filebox-cli
 
