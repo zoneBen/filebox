@@ -1,0 +1,317 @@
+//! IPC method name constants and strongly-typed parameters/results.
+
+use filebox_core::crypto::kdf::KdfParams;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+// ---- Method names ----
+pub const SYSTEM_PING: &str = "system.ping";
+pub const SYSTEM_SHUTDOWN: &str = "system.shutdown";
+pub const SYSTEM_APP_INFO: &str = "system.app_info";
+
+pub const VAULT_LIST: &str = "vault.list";
+pub const VAULT_CREATE: &str = "vault.create";
+pub const VAULT_IMPORT: &str = "vault.import";
+pub const VAULT_UNLOCK: &str = "vault.unlock";
+pub const VAULT_LOCK: &str = "vault.lock";
+pub const VAULT_REMOVE: &str = "vault.remove";
+pub const VAULT_STATUS: &str = "vault.status";
+
+pub const MOUNT_MOUNT: &str = "mount.mount";
+pub const MOUNT_UNMOUNT: &str = "mount.unmount";
+pub const MOUNT_LIST: &str = "mount.list";
+
+pub const SYNC_TARGETS_LIST: &str = "sync.targets.list";
+pub const SYNC_TARGET_ADD: &str = "sync.target.add";
+pub const SYNC_TARGET_UPDATE: &str = "sync.target.update";
+pub const SYNC_TARGET_REMOVE: &str = "sync.target.remove";
+pub const SYNC_TARGET_TEST: &str = "sync.target.test";
+pub const SYNC_RUN: &str = "sync.run";
+pub const SYNC_PAUSE: &str = "sync.pause";
+pub const SYNC_RESUME: &str = "sync.resume";
+pub const SYNC_STATUS: &str = "sync.status";
+pub const SYNC_CONFLICTS_LIST: &str = "sync.conflicts.list";
+
+pub const KEY_EXPORT: &str = "key.export";
+pub const KEY_CHANGE_PASSWORD: &str = "key.change_password";
+
+pub const CONFIG_GET: &str = "config.get";
+pub const CONFIG_UPDATE: &str = "config.update";
+
+pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
+
+/// Mount lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountStatus {
+    Starting,
+    Mounted,
+    Unmounting,
+    Stopped,
+    Error,
+}
+
+/// Information about an active mount.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountInfo {
+    pub mount_id: String,
+    pub vault_id: String,
+    pub mount_point: String,
+    pub read_only: bool,
+    pub status: MountStatus,
+    pub started_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// Summary of a registered vault returned by `vault.list`/`vault.create`/`vault.import`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultSummary {
+    pub id: String,
+    pub name: String,
+    pub storage_path: String,
+    pub created_at: String,
+    pub locked: bool,
+    #[serde(default)]
+    pub mounts: Vec<MountInfo>,
+}
+
+/// `system.ping` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PingResult {
+    pub version: String,
+    pub pid: u32,
+    pub uptime_secs: u64,
+}
+
+/// `system.app_info` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppInfoResult {
+    pub version: String,
+    pub os: String,
+    pub home: String,
+    pub config_dir: String,
+    pub logs_dir: String,
+    pub run_dir: String,
+    pub data_dir: String,
+    pub socket: String,
+}
+
+/// `system.shutdown` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShutdownParams {
+    #[serde(default)]
+    pub force: bool,
+}
+
+/// `vault.create` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultCreateParams {
+    pub name: String,
+    pub storage_path: String,
+    pub password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf: Option<KdfParams>,
+}
+
+/// `vault.import` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct VaultImportParams {
+    pub name: String,
+    pub storage_path: String,
+    pub key_file_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_passphrase: Option<String>,
+    pub new_password: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kdf: Option<KdfParams>,
+}
+
+/// Params containing only a vault id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultIdParams {
+    pub vault_id: String,
+}
+
+/// `vault.unlock` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultUnlockParams {
+    pub vault_id: String,
+    pub password: String,
+    #[serde(default)]
+    pub remember: bool,
+}
+
+/// `vault.unlock` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultUnlockResult {
+    pub mountable: bool,
+}
+
+/// `vault.remove` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRemoveParams {
+    pub vault_id: String,
+    #[serde(default)]
+    pub delete_data: bool,
+}
+
+/// `vault.status` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultStatusResult {
+    pub locked: bool,
+    #[serde(default)]
+    pub mounts: Vec<MountInfo>,
+    #[serde(default)]
+    pub syncs: Vec<Value>,
+}
+
+/// `mount.mount` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountParams {
+    pub vault_id: String,
+    pub mount_point: String,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub allow_other: bool,
+}
+
+/// Params containing only a mount id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountIdParams {
+    pub mount_id: String,
+}
+
+/// `key.export` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyExportParams {
+    pub vault_id: String,
+    pub out_path: String,
+    /// `"passphrase"` or `"none"`.
+    pub protection: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passphrase: Option<String>,
+    #[serde(default)]
+    pub confirm_insecure: bool,
+}
+
+/// `key.export` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyExportResult {
+    pub path: String,
+    pub checksum: String,
+}
+
+/// `key.change_password` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyChangePasswordParams {
+    pub vault_id: String,
+    pub old_password: String,
+    pub new_password: String,
+}
+
+/// `config.get` / `config.update` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigGetResult {
+    pub version: u32,
+    pub language: String,
+    pub log_level: String,
+    pub attr_ttl_ms: u64,
+    pub mount_default_uid: u32,
+    pub mount_default_gid: u32,
+    pub web_enabled: bool,
+    pub web_bind: String,
+    pub web_port: u16,
+}
+
+/// `config.update` params (partial update).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConfigUpdateParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_level: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attr_ttl_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_default_uid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount_default_gid: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_bind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_port: Option<u16>,
+}
+
+/// `events.subscribe` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubscribeParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topics: Option<Vec<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typed_params_roundtrip() {
+        let params = VaultCreateParams {
+            name: "Work".into(),
+            storage_path: "/tmp/work".into(),
+            password: "pw".into(),
+            kdf: None,
+        };
+        let value = serde_json::to_value(&params).unwrap();
+        assert_eq!(value["name"], "Work");
+        assert!(value.get("kdf").is_none());
+        let parsed: VaultCreateParams = serde_json::from_value(value).unwrap();
+        assert_eq!(parsed, params);
+
+        let mount = MountParams {
+            vault_id: "v1".into(),
+            mount_point: "/mnt/work".into(),
+            read_only: true,
+            allow_other: false,
+        };
+        let value = serde_json::to_value(&mount).unwrap();
+        assert_eq!(value["read_only"], true);
+        assert_eq!(value["allow_other"], false);
+    }
+
+    #[test]
+    fn defaults_apply_for_optional_fields() {
+        let unlock: VaultUnlockParams =
+            serde_json::from_value(serde_json::json!({"vault_id": "v", "password": "p"})).unwrap();
+        assert!(!unlock.remember);
+
+        let remove: VaultRemoveParams =
+            serde_json::from_value(serde_json::json!({"vault_id": "v"})).unwrap();
+        assert!(!remove.delete_data);
+
+        let shutdown: ShutdownParams = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert!(!shutdown.force);
+
+        let mount: MountParams = serde_json::from_value(serde_json::json!({
+            "vault_id": "v", "mount_point": "X:"
+        }))
+        .unwrap();
+        assert!(!mount.read_only);
+        assert!(!mount.allow_other);
+    }
+
+    #[test]
+    fn mount_status_serializes_snake_case() {
+        assert_eq!(
+            serde_json::to_value(MountStatus::Mounted).unwrap(),
+            serde_json::json!("mounted")
+        );
+        assert_eq!(
+            serde_json::to_value(MountStatus::Unmounting).unwrap(),
+            serde_json::json!("unmounting")
+        );
+    }
+}
