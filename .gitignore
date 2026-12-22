@@ -1,7 +1,7 @@
 target/
 dist/
 node_modules/
-pnpm-lock.yaml
+apps/desktop/src-tauri/gen/schemas/
 apps/web/dist/
 .DS_Store
 Thumbs.db

@@ -1,0 +1,114 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { createHttpTransport, httpRequestFor } from "./http";
+import { ApiError } from "./transport";
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("httpRequestFor", () => {
+  it("maps vault and mount methods to REST endpoints", () => {
+    expect(httpRequestFor("vault.list", {})).toEqual({ method: "GET", path: "/api/vaults" });
+    expect(
+      httpRequestFor("vault.unlock", { vault_id: "abc", password: "pw", remember: true }),
+    ).toEqual({
+      method: "POST",
+      path: "/api/vaults/abc/unlock",
+      body: { password: "pw", remember: true },
+    });
+    expect(httpRequestFor("vault.remove", { vault_id: "abc", delete_data: true })).toEqual({
+      method: "DELETE",
+      path: "/api/vaults/abc?delete_data=true",
+    });
+    expect(httpRequestFor("mount.unmount", { mount_id: "m 1" })).toEqual({
+      method: "DELETE",
+      path: "/api/mounts/m%201",
+    });
+    expect(httpRequestFor("key.export", { vault_id: "v", out_path: "/tmp/k.fbkey", protection: "none" })).toEqual({
+      method: "POST",
+      path: "/api/vaults/v/key/export",
+      body: {
+        out_path: "/tmp/k.fbkey",
+        protection: "none",
+        passphrase: null,
+        confirm_insecure: false,
+      },
+    });
+    expect(httpRequestFor("config.update", { log_level: "debug" })).toEqual({
+      method: "PATCH",
+      path: "/api/config",
+      body: { log_level: "debug" },
+    });
+    expect(httpRequestFor("unknown.method", {})).toBeNull();
+  });
+});
+
+describe("createHttpTransport", () => {
+  it("unwraps ok envelopes and sends JSON headers", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      status: 200,
+      ok: true,
+      text: async () => JSON.stringify({ ok: true, data: { version: "0.1.0" } }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const transport = createHttpTransport();
+
+    const result = await transport.call<{ version: string }>("system.ping");
+    expect(result.version).toBe("0.1.0");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/system/ping",
+      expect.objectContaining({
+        method: "GET",
+        credentials: "same-origin",
+        headers: expect.objectContaining({
+          "Content-Type": "application/json",
+          "X-FileBox-Request": "1",
+        }),
+      }),
+    );
+  });
+
+  it("maps error envelopes to ApiError with kind", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        status: 400,
+        ok: false,
+        text: async () =>
+          JSON.stringify({
+            ok: false,
+            error: { kind: "INVALID_PASSWORD", message: "nope", code: -32001 },
+          }),
+      }),
+    );
+    const transport = createHttpTransport();
+    await expect(
+      transport.call("vault.unlock", { vault_id: "v", password: "bad" }),
+    ).rejects.toMatchObject({
+      kind: "INVALID_PASSWORD",
+      message: "nope",
+      code: -32001,
+    });
+  });
+
+  it("maps 401 to UNAUTHENTICATED and unknown methods to METHOD_NOT_FOUND", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        status: 401,
+        ok: false,
+        text: async () => "",
+      }),
+    );
+    const transport = createHttpTransport();
+    const error = await transport.call("vault.list").catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(ApiError);
+    expect((error as ApiError).kind).toBe("UNAUTHENTICATED");
+
+    await expect(transport.call("no.such.method")).rejects.toMatchObject({
+      kind: "METHOD_NOT_FOUND",
+    });
+  });
+});

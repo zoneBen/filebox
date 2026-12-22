@@ -1,0 +1,90 @@
+:root {
+  color-scheme: light;
+
+  --bg: #f3f0e8;
+  --bg-elevated: #faf8f3;
+  --surface: #fffefa;
+  --surface-2: #ece7dc;
+  --ink: #1c1b18;
+  --ink-muted: #625f55;
+  --ink-faint: #8a857a;
+  --line: #d8d1c4;
+  --line-strong: #b6ad9c;
+
+  --accent: #1f5c4d;
+  --accent-strong: #154337;
+  --accent-contrast: #f7f4ec;
+  --accent-soft: #dcebe4;
+
+  --info: #28577d;
+  --info-soft: #dbe7f2;
+  --success: #24684a;
+  --success-soft: #d8ecdf;
+  --warning: #955711;
+  --warning-soft: #f5e5cc;
+  --danger: #a13535;
+  --danger-soft: #f2d9d8;
+
+  --sidebar-bg: #1b251f;
+  --sidebar-ink: #edf1e8;
+  --sidebar-muted: #9eab9d;
+  --sidebar-line: rgba(237, 241, 232, 0.12);
+  --sidebar-active: #7cc4a8;
+
+  --shadow-sm: 0 1px 2px rgba(25, 22, 16, 0.06);
+  --shadow-md: 0 12px 30px -20px rgba(25, 22, 16, 0.45), 0 1px 3px rgba(25, 22, 16, 0.05);
+  --shadow-lg: 0 32px 70px -34px rgba(20, 18, 12, 0.55), 0 4px 10px rgba(25, 22, 16, 0.06);
+
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+
+  --font-display: "Iowan Old Style", "Palatino Linotype", "Book Antiqua", "Noto Serif SC",
+    "Songti SC", Georgia, serif;
+  --font-body: "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    system-ui, sans-serif;
+  --font-mono: "Cascadia Code", "JetBrains Mono", "SFMono-Regular", Consolas, monospace;
+
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 140ms;
+  --dur-normal: 220ms;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --bg: #111411;
+  --bg-elevated: #171b17;
+  --surface: #1c211c;
+  --surface-2: #242b24;
+  --ink: #ecefe7;
+  --ink-muted: #a3aca0;
+  --ink-faint: #7d857b;
+  --line: #2c342c;
+  --line-strong: #485347;
+
+  --accent: #79c2a6;
+  --accent-strong: #a0d8c2;
+  --accent-contrast: #0e231b;
+  --accent-soft: #1b3229;
+
+  --info: #8ab8dd;
+  --info-soft: #1a2c3b;
+  --success: #8fd0ac;
+  --success-soft: #193024;
+  --warning: #e2b16a;
+  --warning-soft: #3a2b16;
+  --danger: #ea9494;
+  --danger-soft: #3c1f1f;
+
+  --sidebar-bg: #0b0e0c;
+  --sidebar-ink: #e9ede5;
+  --sidebar-muted: #8b958a;
+  --sidebar-line: rgba(233, 237, 229, 0.1);
+  --sidebar-active: #79c2a6;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-md: 0 14px 34px -22px rgba(0, 0, 0, 0.8), 0 1px 3px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 36px 80px -32px rgba(0, 0, 0, 0.85), 0 4px 12px rgba(0, 0, 0, 0.4);
+}
