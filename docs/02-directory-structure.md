@@ -282,22 +282,28 @@ crates/filebox-testkit/src/
 ```text
 apps/web/
 ├── package.json
+├── pnpm-lock.yaml
+├── pnpm-workspace.yaml
 ├── vite.config.ts
+├── vitest.config.ts
 ├── tsconfig.json
 ├── index.html
 ├── src/
 │   ├── main.tsx
 │   ├── App.tsx
-│   ├── routes/                    # 页面：Onboarding/Vaults/VaultDetail/Sync/Keys/Settings
-│   ├── components/                # 设计系统组件（按钮/对话框/状态徽标/进度条）
-│   ├── stores/                    # Zustand 状态（连接状态、vault 列表、事件流）
+│   ├── routes/                    # Onboarding/VaultList/VaultDetail/Settings + tabs/{Overview,Mount,Security,Sync}
+│   ├── components/                # ui/（Button/Dialog/Field/Badge/Spinner/Icons）、layout/、vault/、mount/
+│   ├── stores/                    # Zustand：ui/connection/errors/vaults/config/bootstrap
 │   ├── api/
-│   │   ├── http.ts                # HTTP/WS 客户端（浏览器模式）
-│   │   ├── ipc.ts                 # Tauri invoke 封装（桌面外壳模式）
-│   │   └── transport.ts           # 根据运行环境选择 HTTP 或 Tauri IPC
-│   ├── hooks/
-│   ├── i18n/                      # zh-CN / en-US 文案
-│   └── styles/                    # design tokens、全局样式
+│   │   ├── http.ts                # HTTP/WS 客户端与路由映射（浏览器模式，M4.5 接入 filebox-web）
+│   │   ├── ipc.ts                 # Tauri invoke/listen 封装（桌面外壳模式）
+│   │   ├── native.ts              # 文件/目录选择、打开路径、复制文本（按宿主降级）
+│   │   ├── transport.ts           # Transport 接口与宿主选择
+│   │   └── types.ts               # RPC 参数/结果类型
+│   ├── i18n/                      # zh-CN / en-US 文案与错误 kind 本地化
+│   ├── utils/                     # 日期/密码强度/文件名工具
+│   ├── test/                      # Vitest setup 与 fakeTransport
+│   └── styles/                    # tokens.css（明暗主题变量）、global.css
 └── dist/                          # 构建产物（由 filebox-web 嵌入；不提交仓库）
 ```
 
@@ -311,24 +317,28 @@ apps/web/
 
 ```text
 apps/desktop/
-├── package.json                   # 复用 apps/web（workspace 依赖或构建产物复制）
-├── tauri.conf.json                # frontendDist 指向 apps/web/dist；NSIS 打包配置
-├── capabilities/                  # Tauri 权限声明
-├── icons/
-└── src-tauri/
+├── package.json                   # @tauri-apps/cli；beforeBuildCommand 构建 apps/web/dist
+├── pnpm-lock.yaml
+└── src-tauri/                     # 独立 Cargo workspace（[workspace]），不加入根 workspace
     ├── Cargo.toml
+    ├── Cargo.lock
+    ├── build.rs
+    ├── tauri.conf.json            # frontendDist 指向 ../../web/dist；CSP；NSIS 打包配置
+    ├── capabilities/
+    │   └── default.json           # 仅 core:default + dialog:default
+    ├── icons/                     # 32x32/128x128/128x128@2x/icon.png/icon.ico
     └── src/
-        ├── main.rs
-        ├── lib.rs                 # 初始化、托盘、单实例、事件桥接
-        ├── daemon_proc.rs         # 拉起/探测 daemon 子进程
-        └── commands.rs            # #[tauri::command] → 转发 daemon RPC
+        ├── main.rs                # windows_subsystem = "windows"（release）
+        ├── lib.rs                 # 初始化、单实例、托盘、窗口关闭隐藏、RPC 命令、open_path
+        └── bridge.rs              # 连接守护循环、自动拉起 fileboxd、请求多路复用、事件/连接状态转发
 ```
 
 说明：
 
-- Tauri Rust 层**不直接操作 core 加密逻辑**，只做 daemon IPC 代理与事件转发，降低耦合。
-- 前端只通过 `invoke` 与事件通信；不在 WebView 中持有任何密钥。
-- `src-tauri` 不加入根 workspace，单独 Cargo 工程（Tauri 惯例），内部依赖 path 引用 `crates/filebox-ipc`。
+- Tauri Rust 层**不直接操作 core 加密逻辑**，只做 daemon IPC 代理与事件转发，降低耦合；`filebox-core` 仅用于解析 `AppPaths` 默认目录。
+- 前端只通过 `invoke("rpc_call")` / `invoke("bridge_status")` / `invoke("open_path")` 与事件 `filebox://event`、`filebox://connection` 通信；不在 WebView 中持有任何密钥。
+- `src-tauri` 通过空 `[workspace]` 独立于根 workspace，内部依赖 path 引用 `crates/filebox-core` 与 `crates/filebox-ipc`。
+- 当前 `bridge.rs` 在首次连接失败时自动拉起同目录或开发构建目录下的 `fileboxd --home <root> --socket <endpoint> --foreground`（Windows 使用 `CREATE_NO_WINDOW`），以 0.4s–3s 退避重连并排空挂起请求。
 - 仅 Windows 发布包构建 Tauri（Tauri 2 在 Ubuntu 18.04 / CentOS 7 上的 WebKitGTK 与 glibc 兼容性无法保证）；Linux 包使用 CLI + 浏览器 Web UI。
 
 ## 13. 文件规模与代码风格约束

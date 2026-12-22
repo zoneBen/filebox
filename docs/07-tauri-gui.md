@@ -174,8 +174,8 @@ interface Transport {
 
 ### 6.1 职责
 
-- 启动/探测 `fileboxd.exe`（安装目录 sidecar），若未运行则拉起（`--autostart`）。
-- 维持与 daemon 的命名管道 IPC 连接（复用 `filebox-ipc::client`），实现 `rpc_call` 命令并转发 daemon 事件到前端（`emit("filebox://event", ...)`）。
+- 启动/探测 `fileboxd.exe`（安装目录 sidecar），若未运行则拉起（`--home <root> --socket <endpoint> --foreground`）。
+- 维持与 daemon 的命名管道 IPC 连接（底层复用 `filebox-ipc` 的传输与编解码），实现 `rpc_call` 命令并转发 daemon 事件到前端（`emit("filebox://event", ...)`）。
 - 原生能力：系统托盘、窗口管理、单实例、文件选择对话框（导入密钥、导出路径）、打开挂载点、开机自启（安装器/设置）。
 - **不**在 Tauri 进程持有密钥或直接读写密文。
 
@@ -197,3 +197,23 @@ interface Transport {
 - 错误 `kind` 到本地化文案映射集中维护（未识别 kind 显示通用错误并附 request_id 便于查日志）。
 - 事件乱序/丢失容错：前端收到关键事件（mount/sync/vault 状态变更）后按需 refetch；重连/重登录后全量刷新可见状态。
 - daemon 重启后：浏览器会话失效需重新 token 登录；vault 解锁状态丢失需重新解锁；Tauri 前端显示连接中断横幅并自动重连。
+
+
+## 8. 当前实现说明（M4）
+
+### 8.1 前端（`apps/web`）
+
+- 已完成页面：空状态/Onboarding（创建保险箱、打开已有密文库并解锁、导入 `.fbkey` 恢复密钥）、保险箱列表与解锁、保险箱详情（概览 / 挂载 / 安全 / 同步占位）、设置（语言、主题、默认挂载只读、日志目录展示）。
+- 已完成组件：解锁对话框、挂载对话框、导出恢复密钥向导（口令保护/无口令需风险确认、显示路径与 checksum）、修改密码表单、连接横幅、toast、错误边界。
+- 传输层：`Transport` 接口 + Tauri 实现（`invoke("rpc_call")`、`listen("filebox://event")`、`listen("filebox://connection")`）；HTTP 实现按方法表映射到 `/api/*` 并解包 `{ok,data,error}` 信封，供 M4.5 `filebox-web` 直接复用。
+- `apps/desktop` 的 `beforeBuildCommand` 执行 `pnpm --dir ../web build`，`frontendDist` 指向 `../../web/dist`（相对 `src-tauri/tauri.conf.json`）。
+- 测试：`pnpm test`（Vitest + Testing Library + fake transport）覆盖传输映射、i18n 字典一致性、vault store 状态迁移、创建→导出密钥、解锁→挂载→卸载→锁定流程；当前 5 个测试文件、14 个用例通过。
+
+### 8.2 Tauri 外壳（`apps/desktop/src-tauri`）
+
+- `bridge.rs::DaemonBridge`：后台任务负责连接循环；读任务解析 NDJSON 帧，将通知转发为 `filebox://event`，响应按 `id` 完成对应 oneshot；写任务通过无界 channel 串行化请求。连接建立/断开时发送 `filebox://connection`（`{connected, endpoint, error}`），断开时以 `DAEMON_DISCONNECTED` 失败所有挂起请求；`rpc_call` 最多等待 30s。
+- 自动拉起 `fileboxd`：查找顺序为环境变量 `FILEBOX_DAEMON_PATH` → 可执行文件同目录 `fileboxd(.exe)` → 开发目录 `../../../target/{debug,release}/fileboxd(.exe)`；参数与 daemon 默认路径、端点一致（Windows 命名管道名称由 `IpcEndpoint::default_for_paths` 生成）。重连退避 0.4s → 3s。
+- 命令：`rpc_call(method, params)`、`bridge_status()`、`open_path(path)`（仅允许已存在的绝对路径；Windows 调用 `explorer`，Linux 调用 `xdg-open`）。
+- 单实例插件聚焦已有主窗口；关闭主窗口仅隐藏到托盘（`Show FileBox` / `Quit FileBox`）；托盘使用应用默认图标。完整保险箱快捷子菜单与暂停同步将在同步能力（M5）落地后补齐。
+- 安全：CSP 见 `tauri.conf.json`；capabilities 仅 `core:default` + `dialog:default`；Rust 侧不接触密码/主密钥；前端解锁成功或对话框切换时清空密码字段。
+- 构建验证：`cargo check/clippy --all-targets -- -D warnings` 与 debug 链接构建通过；真实 GUI 走查（含 Dokan 驱动安装、文件管理器操作、托盘/单实例手工验证）仍需在 Windows 桌面环境执行。
