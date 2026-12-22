@@ -159,7 +159,7 @@ impl VaultRepo {
             return Err(Error::Unsupported("unexpected entry type"));
         }
         let ct_len = md.len();
-        let mut file = fs::File::open(&entry.cipher_abs).map_err(map_io)?;
+        let mut file = Self::open_for_header_read(&entry.cipher_abs).map_err(map_io)?;
         if ct_len < crate::constants::FILE_HEADER_LEN as u64 {
             return Err(Error::CorruptFile("truncated file header"));
         }
@@ -176,6 +176,27 @@ impl VaultRepo {
             accessed: md.accessed().ok(),
             modified: md.modified().ok(),
         })
+    }
+
+    /// Open a ciphertext file for internal header validation without bumping
+    /// atime on Linux when permitted (falls back to a normal open).
+    fn open_for_header_read(path: &std::path::Path) -> std::io::Result<fs::File> {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            const O_NOATIME: i32 = 0o1000000;
+            match fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(O_NOATIME)
+                .open(path)
+            {
+                Ok(file) => return Ok(file),
+                Err(err) if err.raw_os_error() == Some(1) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {}
+                Err(err) => return Err(err),
+            }
+        }
+        fs::File::open(path)
     }
 
     /// Set the underlying ciphertext file/directory access and modification
