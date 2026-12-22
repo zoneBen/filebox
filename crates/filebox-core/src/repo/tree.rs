@@ -202,11 +202,16 @@ impl VaultRepo {
         if md.file_type().is_symlink() {
             return Err(Error::Unsupported("symbolic links are not supported"));
         }
+        // Fill unspecified fields from current metadata: on some platforms
+        // (notably Linux utimensat) an omitted timestamp is treated as "now"
+        // instead of "keep unchanged".
+        let resolved_atime = atime.or_else(|| md.accessed().ok());
+        let resolved_mtime = mtime.or_else(|| md.modified().ok());
         let mut times = std::fs::FileTimes::new();
-        if let Some(atime) = atime {
+        if let Some(atime) = resolved_atime {
             times = times.set_accessed(atime);
         }
-        if let Some(mtime) = mtime {
+        if let Some(mtime) = resolved_mtime {
             times = times.set_modified(mtime);
         }
         std::fs::set_times(&target, times).map_err(Error::Io)?;
