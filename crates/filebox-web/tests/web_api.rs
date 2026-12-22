@@ -139,6 +139,10 @@ async fn static_frontend_is_served_with_security_headers() {
     assert_eq!(headers.get("x-content-type-options").unwrap(), "nosniff");
     assert_eq!(headers.get("x-frame-options").unwrap(), "DENY");
     assert_eq!(headers.get("referrer-policy").unwrap(), "no-referrer");
+    assert_eq!(
+        headers.get("permissions-policy").unwrap(),
+        "camera=(), microphone=(), geolocation=()"
+    );
     let dist_exists = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../apps/web/dist/index.html")
         .is_file();
