@@ -217,3 +217,43 @@ interface Transport {
 - 单实例插件聚焦已有主窗口；关闭主窗口仅隐藏到托盘（`Show FileBox` / `Quit FileBox`）；托盘使用应用默认图标。完整保险箱快捷子菜单与暂停同步将在同步能力（M5）落地后补齐。
 - 安全：CSP 见 `tauri.conf.json`；capabilities 仅 `core:default` + `dialog:default`；Rust 侧不接触密码/主密钥；前端解锁成功或对话框切换时清空密码字段。
 - 构建验证：`cargo check/clippy --all-targets -- -D warnings` 与 debug 链接构建通过；真实 GUI 走查（含 Dokan 驱动安装、文件管理器操作、托盘/单实例手工验证）仍需在 Windows 桌面环境执行。
+
+## 9. Web 服务与浏览器模式实现说明（M4.5）
+
+### 9.1 `crates/filebox-web`
+
+- `WebServer::bind` 校验 `web.bind` 只允许回环地址（`127.0.0.0/8`、`::1`、`localhost`），否则拒绝启动；默认 `127.0.0.1:24119`。绑定成功后 daemon 将实际端口写入 `<home>/run/web.port`（`port = 0` 支持随机端口）。
+- Web token：首次启动生成 32 字节 CSPRNG 随机值（base64url 无填充，43 字符），通过原子写以 0600 写入 `config/web.token`（`web.token_file` 可配置，相对路径基于数据根目录）；已有非空 token 复用。
+- 认证与会话：
+  - `POST /api/auth/login {token}`：常量时间比较；成功后签发 32 字节随机会话 ID，`Set-Cookie: filebox_session=<id>; HttpOnly; SameSite=Strict; Path=/; Max-Age=43200`，会话保存于内存，12 小时滑动过期，daemon 重启全部失效。
+  - 登录限速：连续失败返回逐步退避（0s、1s、2s、4s…上限 60s），第 5 次失败锁定 5 分钟并返回 `429 RATE_LIMITED`；成功后清零。
+  - `POST /api/auth/logout` 删除会话并返回 `Max-Age=0` 的 Cookie；所有业务 API 与 `/api/events` 均要求有效会话（WebSocket 额外支持 `?token=` 常量时间校验）。
+  - 修改类请求（非 GET/HEAD/OPTIONS 的 `/api/*`）必须同时携带 `Content-Type: application/json` 与 `X-FileBox-Request: 1`，否则返回 `403 CSRF_REJECTED`。
+- 响应信封：成功 `{ok:true,data}`；失败 `{ok:false,error:{kind,message,request_id}}`（`request_id` 每次错误随机生成 16 位 hex，便于查日志，不泄漏内部路径/堆栈）。请求体上限 1 MiB。
+- 安全响应头由中间件统一添加：CSP（`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* ws://[::1]:*; frame-ancestors 'none'; base-uri 'self'; object-src 'none'`）、`X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。
+- API 路由映射（`api.rs`）：`auth.login/logout`、`system.ping/app-info/shutdown`、`vaults`（GET/POST、`/register`、`/import`、`{id}` GET/DELETE、`{id}/unlock|lock`、`{id}/key/export`、`{id}/key/change-password`）、`mounts`（GET/POST、`{id}` DELETE）、`config`（GET/PATCH）、`events/subscribe`。处理器在 `spawn_blocking` 中调用 daemon `handlers::dispatch`，将 RPC 错误 `kind` 映射为 HTTP 状态（400/401/403/404/409/501/500）并复用前端 `ApiError`。
+- 大载荷/浏览器限制：
+  - `vault.import` 支持 `key_content`（原始 `.fbkey` JSON，≤1 MiB，与 `key_file_path` 二选一）；daemon 写入 `<data>/tmp/import-*.fbkey`（0600），导入后立即删除。
+  - `key.export` 的 `out_path` 为空时由服务端选择 `<data>/exports/recovery-<vault_id>.fbkey`（0600 原子写）；已填写路径但权限不足时返回错误，不静默降级。
+- 静态资源：`build.rs` 生成嵌入表，`GET /`、`/assets/*` 与 SPA 回退（无扩展名路径）返回前端产物；带 `index.html` 的响应 `Cache-Control: no-cache`，`/assets/*` 使用 `public, max-age=31536000, immutable`；缺失的带扩展名资源返回 404。
+- WebSocket `/api/events`：鉴权后订阅事件总线，将 `RpcNotification` 序列化为 JSON 文本推送；客户端断开或服务器关闭时结束任务。
+- 集成测试：`crates/filebox-web/tests/web_api.rs` 覆盖静态资源与安全头、CSRF 拒绝、错误 token/会话校验、登录 Cookie、API 映射、退出登录失效与 WebSocket 事件转发；`crates/filebox-daemon/tests/web_api.rs` 通过真实 daemon handler 完成创建 → 导出恢复密钥（默认路径）→ 上传 `key_content` 导入、列表查询与拒绝非回环 `web.bind`。
+
+### 9.2 前端浏览器适配
+
+- `Transport` 增加 `disconnect?()`；HTTP 实现新增 `auth.login`/`auth.logout` 路由映射，并在退出/会话失效时关闭 WebSocket、取消重连定时器。
+- `stores/auth.ts` 管理 `unknown/authenticated/unauthenticated` 状态：HTTP 宿主启动时用 `system.ping` 探测，401 触发登录页；任意 API 返回 `UNAUTHENTICATED` 时清空会话并把界面切回登录页，同时清空 vault/config/connection 内存状态。
+- `routes/Login.tsx`：读取并自动清除 URL 中的 `?token=`（自动提交一次），支持手动粘贴 token、错误提示与加载态；登录表单不使用 `localStorage` 保存 token。
+- `AppShell` 在 HTTP 宿主显示“退出登录”按钮；Tauri 宿主保持原有单实例/托盘行为。
+- Onboarding：
+  - 浏览器模式下存储目录/挂载点仅输入路径并显示“守护进程主机路径”提示，隐藏无效的系统文件选择按钮；
+  - 导入恢复密钥改为 `<input type="file" accept=".fbkey,application/json">` 读取文件内容并随 `vault.import` 上传 `key_content`（不落浏览器持久存储）；Tauri 模式仍使用原生文件对话框传路径。
+- 导出恢复密钥向导在浏览器模式下允许路径留空（服务端默认写到 `data/exports/`）并显示路径提示；Tauri 模式保持必填与原生保存对话框。
+- 测试：新增 `src/__tests__/BrowserApp.test.tsx`（登录/错误 token/退出登录、`?token=` 自动登录、上传 `.fbkey` 导入、留空导出路径），当前前端共 6 个测试文件、17 个用例通过；`pnpm build` 通过。
+
+### 9.3 CLI 与运行验证
+
+- `fileboxctl web-url`：读取 `config.toml` 的 `[web]` 与 `<home>/run/web.port` 计算实际端口，输出 `http://<bind>:<port>/?token=<token>`（IPv6 自动加方括号；`web.enabled = false` 报错）。
+- `fileboxctl web-token`：输出当前 token（文件不存在或为空时提示 daemon 是否已启动）。
+- 本地冒烟验证（Windows debug 构建）：启动 `fileboxd --home <tmp> --socket <pipe>` 后，`web-url` 输出含 43 字符 token 的地址；`GET /` 返回 200 且嵌入最新前端并带 CSP；未登录 `GET /api/vaults` 返回 401；`POST /api/auth/login` 200 后带会话 Cookie 访问 `/api/vaults` 返回 `{"ok":true,"data":[]}`；`fileboxctl daemon stop` 优雅关闭。
+- 仍需在 Linux 安装包环境（systemd `filebox` 用户 + 浏览器）进行人工走查，确认 `/opt/apps/filebox/` 权限、挂载点目录与 systemd 自动启动协同。

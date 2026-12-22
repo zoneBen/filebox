@@ -195,25 +195,23 @@ crates/filebox-sync/src/
 ## 7.5 crates/filebox-web
 
 ```text
-crates/filebox-web/src/
-├── lib.rs
-├── server.rs              # axum 服务启动（绑定 127.0.0.1:port）
-├── auth.rs                # token 校验、会话 Cookie、登录限速
-├── routes/
-│   ├── mod.rs
-│   ├── vaults.rs          # 对应 daemon vault.* 能力
-│   ├── mounts.rs
-│   ├── sync.rs
-│   ├── keys.rs
-│   └── system.rs
-├── events.rs              # WebSocket（或 SSE）事件推送，映射 DaemonEvent
-├── assets.rs              # rust-embed 嵌入 apps/web 构建产物
-└── error.rs               # HTTP 状态码与错误 JSON
+crates/filebox-web/
+├── Cargo.toml
+├── build.rs               # 扫描 apps/web/dist，生成 OUT_DIR/assets.rs（include_bytes! 嵌入，支持 FILEBOX_WEB_DIST 覆盖；dist 缺失时回退 503）
+├── src/
+│   ├── lib.rs             # 公共导出（WebServer/WebBackend/配置/认证辅助）
+│   ├── server.rs          # axum 路由、CSRF/安全响应头中间件、回环校验、静态资源与 SPA 回退
+│   ├── auth.rs            # token 文件生成（0600）、常量时间比较、会话 Cookie、登录退避与锁定
+│   ├── api.rs             # /api/* 处理器与 RPC 方法映射、信封与错误状态映射、默认导出路径
+│   ├── ws.rs              # /api/events WebSocket 事件转发（Cookie 或 ?token= 鉴权）
+│   └── error.rs           # {ok:false,error:{kind,message,request_id}} 错误模型
+└── tests/
+    └── web_api.rs         # 真实监听集成测试：静态资源、CSRF、登录会话、上传导入与 WebSocket
 ```
 
-- 与 daemon 共享 `AppState`/事件总线（在进程内直接调用，不绕回 IPC）。
-- 仅监听回环地址；默认端口 `24119`（配置 `web.port`，0 表示随机并写入运行状态文件）。
-- 详见 07 文档的认证与安全设计。
+- `filebox-web` 不直接依赖 `filebox-daemon`；通过 `WebBackend` trait 接收 `dispatch(RpcRequest)` 与事件订阅。daemon 在 `web_backend.rs` 用 `DaemonWebBackend` 适配 `AppState` 与 `handlers::dispatch`，在进程内直接调用，不绕回 IPC。
+- 仅监听回环地址；默认端口 `24119`（`web.port = 0` 时由系统分配并写入 `run/web.port`；当前实现无论端口值均写入实际端口）。`web.bind` 非回环在配置更新与启动时都会被拒绝。
+- 详见 07 文档的认证与安全设计及 M4.5 实现说明。
 
 ## 8. crates/filebox-ipc
 
@@ -291,11 +289,11 @@ apps/web/
 ├── src/
 │   ├── main.tsx
 │   ├── App.tsx
-│   ├── routes/                    # Onboarding/VaultList/VaultDetail/Settings + tabs/{Overview,Mount,Security,Sync}
+│   ├── routes/                    # Login/Onboarding/VaultList/VaultDetail/Settings + tabs/{Overview,Mount,Security,Sync}
 │   ├── components/                # ui/（Button/Dialog/Field/Badge/Spinner/Icons）、layout/、vault/、mount/
-│   ├── stores/                    # Zustand：ui/connection/errors/vaults/config/bootstrap
+│   ├── stores/                    # Zustand：ui/connection/errors/auth/vaults/config/bootstrap
 │   ├── api/
-│   │   ├── http.ts                # HTTP/WS 客户端与路由映射（浏览器模式，M4.5 接入 filebox-web）
+│   │   ├── http.ts                # HTTP/WS 客户端与路由映射（浏览器模式，接入 filebox-web）
 │   │   ├── ipc.ts                 # Tauri invoke/listen 封装（桌面外壳模式）
 │   │   ├── native.ts              # 文件/目录选择、打开路径、复制文本（按宿主降级）
 │   │   ├── transport.ts           # Transport 接口与宿主选择
@@ -311,7 +309,7 @@ apps/web/
   - **浏览器模式（Linux/无界面部署）**：通过 `fileboxd` 内置 Web 服务（`/api/*` + WebSocket `/api/events`）工作，token 登录换取 HttpOnly 会话 Cookie。
   - **Tauri 模式（Windows 桌面）**：通过 Tauri `invoke` 与事件工作，底层仍转发到 daemon IPC。
 - 前端不持有密钥/密码（除表单瞬时输入），不将敏感数据写入 localStorage。
-- 构建：`pnpm build` 输出静态资源；CI 中在构建 `fileboxd` 前生成（`filebox-web` 通过 `include_dir`/`rust-embed` 嵌入 `apps/web/dist`，路径可用构建环境变量覆盖）。
+- 构建：`pnpm build` 输出静态资源；CI 中在构建 `fileboxd` 前生成。`crates/filebox-web/build.rs` 扫描 `apps/web/dist` 并生成 `OUT_DIR/assets.rs`，以 `include_bytes!` 编译进 `fileboxd`（不依赖额外嵌入 crate）；`FILEBOX_WEB_DIST` 可覆盖资源目录。`dist` 不存在时仍可编译，浏览器访问返回 503 提示。
 
 ## 12. apps/desktop（Tauri 2 桌面外壳，仅 Windows 发布）
 
