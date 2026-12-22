@@ -4,6 +4,7 @@ members = [
   "crates/filebox-core",
   "crates/filebox-ipc",
   "crates/filebox-web",
+  "crates/filebox-sync",
   "crates/filebox-mount",
   "crates/filebox-mount-fuse",
   "crates/filebox-mount-win",

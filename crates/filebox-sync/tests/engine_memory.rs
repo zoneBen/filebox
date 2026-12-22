@@ -1,0 +1,340 @@
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use filebox_sync::{
+    EngineConfig, EngineEvent, ExcludeRules, MemoryBackend, SyncEngine, SyncObserver, SyncStore,
+};
+use tempfile::TempDir;
+
+struct RecordingObserver {
+    events: Mutex<Vec<EngineEvent>>,
+}
+
+impl RecordingObserver {
+    fn new() -> Self {
+        Self {
+            events: Mutex::new(Vec::new()),
+        }
+    }
+    fn events(&self) -> Vec<EngineEvent> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl SyncObserver for RecordingObserver {
+    fn on_event(&self, event: &EngineEvent) {
+        self.events.lock().unwrap().push(event.clone());
+    }
+}
+
+struct Harness {
+    _tmp: TempDir,
+    root: std::path::PathBuf,
+    backend: Arc<MemoryBackend>,
+    store: Arc<SyncStore>,
+    db_path: std::path::PathBuf,
+}
+
+impl Harness {
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("vault");
+        std::fs::create_dir_all(&root).unwrap();
+        let backend = Arc::new(MemoryBackend::new("target-1", "Test NAS"));
+        let db_path = tmp.path().join("state").join("target-1.db");
+        let store = Arc::new(SyncStore::open(&db_path).unwrap());
+        Self {
+            _tmp: tmp,
+            root,
+            backend,
+            store,
+            db_path,
+        }
+    }
+
+    fn engine(&self) -> SyncEngine {
+        SyncEngine::new(
+            EngineConfig {
+                vault_id: "vault-1".to_string(),
+                vault_root: self.root.clone(),
+                target_id: "target-1".to_string(),
+                target_name: "Test NAS".to_string(),
+                remote_root: "/backup".to_string(),
+                exclude: ExcludeRules::new(vec![]),
+                retries: 2,
+                retry_base_delay: Duration::from_millis(1),
+            },
+            self.backend.clone(),
+            self.store.clone(),
+        )
+    }
+
+    fn write(&self, rel: &str, content: &[u8]) {
+        let path = self.root.join(rel);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn read(&self, rel: &str) -> Vec<u8> {
+        std::fs::read(self.root.join(rel)).unwrap()
+    }
+
+    fn exists(&self, rel: &str) -> bool {
+        self.root.join(rel).exists()
+    }
+}
+
+#[tokio::test]
+async fn initial_sync_uploads_and_downloads_ciphertext_and_excludes_internal_files() {
+    let h = Harness::new();
+    h.write("a.txt", b"local a");
+    h.write("dir/b.txt", b"local b");
+    h.write("dir/.filebox-dir", b"dir-meta");
+    h.write(".filebox/vault.json", b"{}");
+    h.write("Thumbs.db", b"junk");
+    h.write("dir/x.filebox-part", b"tmp");
+    h.backend.put_file("remote.txt", b"remote file");
+    h.backend.put_file("rdir/c.txt", b"remote c");
+
+    let observer = RecordingObserver::new();
+    let engine = h.engine();
+    let summary = engine.run_once(Some(&observer)).await.unwrap();
+    assert_eq!(summary.scanned_local, 4);
+    assert_eq!(summary.scanned_remote, 3);
+    assert_eq!(summary.uploaded, 3);
+    assert_eq!(summary.downloaded, 2);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.conflicts, 0);
+
+    assert_eq!(h.backend.get_file("a.txt").unwrap(), b"local a");
+    assert_eq!(h.backend.get_file("dir/b.txt").unwrap(), b"local b");
+    assert_eq!(h.backend.get_file("dir/.filebox-dir").unwrap(), b"dir-meta");
+    assert!(!h.backend.contains(".filebox"));
+    assert!(!h.backend.contains("Thumbs.db"));
+    assert!(!h.backend.contains("dir/x.filebox-part"));
+    assert_eq!(h.read("remote.txt"), b"remote file");
+    assert_eq!(h.read("rdir/c.txt"), b"remote c");
+    assert!(h.exists(".filebox"));
+    assert!(h.root.join(".filebox/vault.json").exists());
+
+    // Second run with no changes must be a no-op.
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.uploaded, 0);
+    assert_eq!(summary.downloaded, 0);
+    assert_eq!(summary.deleted, 0);
+    assert_eq!(summary.conflicts, 0);
+    assert_eq!(summary.errors, 0);
+    assert!(h
+        .store
+        .load_base()
+        .unwrap()
+        .contains_key("dir/.filebox-dir"));
+    assert!(h.store.get_meta("last_sync_at").unwrap().is_some());
+
+    let phases: Vec<String> = observer
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::Phase { phase, .. } => Some(phase),
+            _ => None,
+        })
+        .collect();
+    assert!(phases.first().unwrap().starts_with("scanning"));
+    assert!(phases.contains(&"planning".to_string()));
+    assert!(phases.contains(&"executing".to_string()));
+}
+
+#[tokio::test]
+async fn modifications_and_deletions_sync_in_both_directions() {
+    let h = Harness::new();
+    h.write("local.txt", b"v1");
+    h.backend.put_file("remote.txt", b"r1");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+
+    // Local edit uploads.
+    h.write("local.txt", b"v2-local");
+    // Remote edit downloads.
+    h.backend.put_file("remote.txt", b"r2-remote");
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.uploaded, 1);
+    assert_eq!(summary.downloaded, 1);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(h.backend.get_file("local.txt").unwrap(), b"v2-local");
+    assert_eq!(h.read("remote.txt"), b"r2-remote");
+
+    // Remote deletion propagates locally for unchanged local copy.
+    h.backend.remove("local.txt");
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.deleted, 1);
+    assert!(!h.exists("local.txt"));
+    assert!(!h.backend.contains("local.txt"));
+
+    // Local deletion propagates remotely.
+    std::fs::remove_file(h.root.join("remote.txt")).unwrap();
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.deleted, 1);
+    assert!(!h.backend.contains("remote.txt"));
+    assert!(!h.store.load_base().unwrap().contains_key("remote.txt"));
+}
+
+#[tokio::test]
+async fn conflicts_keep_both_versions_locally_and_remotely() {
+    let h = Harness::new();
+    h.write("doc.txt", b"base version");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+
+    h.write("doc.txt", b"local version");
+    h.backend.put_file("doc.txt", b"remote version");
+    let observer = RecordingObserver::new();
+    let summary = engine.run_once(Some(&observer)).await.unwrap();
+    assert_eq!(summary.conflicts, 1);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(h.read("doc.txt"), b"local version");
+
+    let local_conflicts: Vec<String> = std::fs::read_dir(&h.root)
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.contains(".conflict-Test_NAS-"))
+        .collect();
+    assert_eq!(local_conflicts.len(), 1);
+    let conflict_name = &local_conflicts[0];
+    assert!(conflict_name.ends_with(".txt"));
+    assert_eq!(h.read(conflict_name), b"remote version");
+
+    assert_eq!(h.backend.get_file("doc.txt").unwrap(), b"local version");
+    assert_eq!(
+        h.backend.get_file(conflict_name).unwrap(),
+        b"remote version"
+    );
+    let events = observer.events();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        EngineEvent::Conflict { rel_path, conflict_path }
+            if rel_path == "doc.txt" && conflict_path == conflict_name
+    )));
+    let conflicts = h.store.list_conflicts().unwrap();
+    assert_eq!(conflicts.len(), 1);
+    assert_eq!(conflicts[0].rel_path, "doc.txt");
+    assert_eq!(conflicts[0].conflict_path, *conflict_name);
+    assert!(conflicts[0].local_kept);
+
+    // Both sides are now converged; a follow-up sync is a no-op.
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.conflicts, 0);
+    assert_eq!(summary.uploaded, 0);
+    assert_eq!(summary.downloaded, 0);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(h.store.list_conflicts().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn truncated_remote_file_is_healed_from_unchanged_local() {
+    let h = Harness::new();
+    h.write("data.bin", b"0123456789");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+    h.backend.put_file("data.bin", b"0");
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.uploaded, 1);
+    assert_eq!(summary.downloaded, 0);
+    assert_eq!(summary.conflicts, 0);
+    assert_eq!(h.read("data.bin"), b"0123456789");
+    assert_eq!(h.backend.get_file("data.bin").unwrap(), b"0123456789");
+}
+
+#[tokio::test]
+async fn modified_vs_deleted_conflicts_preserve_data() {
+    let h = Harness::new();
+    h.write("mine.txt", b"base");
+    h.write("theirs.txt", b"base");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+
+    // Local modified, remote deleted -> local version is re-uploaded.
+    h.write("mine.txt", b"local edit");
+    h.backend.remove("mine.txt");
+    // Local deleted, remote modified -> remote version is restored locally.
+    std::fs::remove_file(h.root.join("theirs.txt")).unwrap();
+    h.backend.put_file("theirs.txt", b"remote edit");
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.conflicts, 2);
+    assert_eq!(summary.errors, 0);
+    assert_eq!(h.backend.get_file("mine.txt").unwrap(), b"local edit");
+    assert_eq!(h.read("theirs.txt"), b"remote edit");
+    let conflicts = h.store.list_conflicts().unwrap();
+    assert_eq!(conflicts.len(), 2);
+    assert_eq!(conflicts[0].rel_path, "mine.txt");
+    assert!(conflicts[0].local_kept);
+    assert_eq!(conflicts[1].rel_path, "theirs.txt");
+    assert!(!conflicts[1].local_kept);
+}
+
+#[tokio::test]
+async fn directory_deletion_propagates_after_child_files() {
+    let h = Harness::new();
+    h.write("dir/a.txt", b"a");
+    h.write("dir/sub/b.txt", b"b");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+    assert!(h.backend.contains("dir"));
+    assert!(h.backend.contains("dir/sub/b.txt"));
+
+    std::fs::remove_dir_all(h.root.join("dir")).unwrap();
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.deleted, 4);
+    assert!(!h.backend.contains("dir"));
+    assert!(!h.backend.contains("dir/sub"));
+    assert!(!h.backend.contains("dir/a.txt"));
+
+    // Reverse: remove remote directory tree; local copy is removed.
+    std::fs::create_dir_all(h.root.join("other")).unwrap();
+    h.write("other/c.txt", b"c");
+    engine.run_once(None).await.unwrap();
+    assert!(h.backend.contains("other/c.txt"));
+    h.backend.remove("other");
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert!(!h.exists("other/c.txt"));
+    assert!(!h.exists("other"));
+}
+
+#[tokio::test]
+async fn corrupted_remote_partial_files_are_ignored_and_db_persists() {
+    let h = Harness::new();
+    h.write("a.txt", b"abc");
+    let engine = h.engine();
+    engine.run_once(None).await.unwrap();
+    // Simulate a stray partial upload on the remote; it is excluded and untouched.
+    h.backend.put_file(".fb-deadbeef.filebox-part", b"partial");
+    let store2 = Arc::new(SyncStore::open(&h.db_path).unwrap());
+    let engine2 = SyncEngine::new(
+        EngineConfig {
+            vault_id: "vault-1".to_string(),
+            vault_root: h.root.clone(),
+            target_id: "target-1".to_string(),
+            target_name: "Test NAS".to_string(),
+            remote_root: "/backup".to_string(),
+            exclude: ExcludeRules::new(vec![]),
+            retries: 1,
+            retry_base_delay: Duration::from_millis(1),
+        },
+        h.backend.clone(),
+        store2,
+    );
+    let summary = engine2.run_once(None).await.unwrap();
+    assert_eq!(summary.scanned_remote, 1);
+    assert_eq!(summary.uploaded, 0);
+    assert_eq!(summary.errors, 0);
+    assert!(!Path::new(&h.root.join(".fb-deadbeef.filebox-part")).exists());
+    assert_eq!(
+        h.store.get_meta("vault_id").unwrap().as_deref(),
+        Some("vault-1")
+    );
+}
