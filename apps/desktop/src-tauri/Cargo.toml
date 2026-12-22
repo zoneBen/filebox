@@ -1,0 +1,33 @@
+[workspace]
+
+[package]
+name = "filebox-desktop"
+version = "0.1.0"
+description = "FileBox desktop shell"
+authors = ["FileBox"]
+edition = "2021"
+rust-version = "1.80"
+
+[lib]
+name = "filebox_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+filebox-core = { path = "../../../crates/filebox-core" }
+filebox-ipc = { path = "../../../crates/filebox-ipc" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "process"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
