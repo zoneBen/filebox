@@ -10,4 +10,4 @@ pub mod mount;
 pub mod path;
 pub mod winerr;
 
-pub use mount::{DokanMount, MountConfig};
+pub use mount::{dokan_versions, driver_available, DokanMount, MountConfig};
