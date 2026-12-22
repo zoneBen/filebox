@@ -131,6 +131,7 @@ pub trait VfsOps {
 - `open` 不立即加载全部内容，仅持有 `FileSession`（内含 `File` 句柄、文件头缓存、chunk LRU、dirty 标记）。
 - 多句柄打开同一文件：共享同一个底层 `Arc<Mutex<FileState>>`，保证块缓存与文件头一致；引用计数归零时丢弃。
 - 删除已打开文件：Unix 语义允许继续读写（密文文件保持打开）；v1 简化：Windows 上因共享锁拒绝删除/重命名会由 Dokan 处理；Unix 上 unlink 后底层密文文件删除，已打开句柄继续操作会导致数据丢失——因此 v1 采用**延迟删除**：句柄引用计数 > 0 时标记 `PendingDelete`，最后一个句柄 release 时执行 `remove_file`；期间 readdir 隐藏该条目。
+- Windows 说明：目录内存在已打开文件时重命名该目录受 Windows 文件共享语义限制，可能返回 `PermissionDenied`（拒绝访问）；核心层按原样映射，Linux 上同一操作可正常完成并同步重映射打开句柄与延迟删除记录。
 
 ### 5.5 崩溃一致性
 
