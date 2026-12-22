@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { pickDirectory } from "../../api/native";
-import { toApiError } from "../../api/transport";
+import { isWebHost, toApiError } from "../../api/transport";
 import type { MountInfo, VaultSummary } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
@@ -23,6 +23,7 @@ function isWindows(): boolean {
 export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
   const { t, errorText } = useI18n();
   const addToast = useUiStore((state) => state.addToast);
+  const webHost = isWebHost();
   const mountVault = useVaultsStore((state) => state.mountVault);
   const [mountPoint, setMountPoint] = useState("");
   const [readOnly, setReadOnly] = useState(false);
@@ -92,7 +93,13 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
         <Field
           label={t("fields.mountPoint")}
           htmlFor="mount-point"
-          hint={isWindows() ? t("fields.mountPointPlaceholderWin") : t("fields.mountPointPlaceholder")}
+          hint={
+            webHost
+              ? t("mount.webPathHint")
+              : isWindows()
+                ? t("fields.mountPointPlaceholderWin")
+                : t("fields.mountPointPlaceholder")
+          }
           error={error ?? undefined}
         >
           <div className="input-group">
@@ -109,9 +116,11 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
                   : t("fields.mountPointPlaceholder")
               }
             />
-            <Button variant="secondary" onClick={() => void browse()}>
-              {t("common.browse")}
-            </Button>
+            {!webHost ? (
+              <Button variant="secondary" onClick={() => void browse()}>
+                {t("common.browse")}
+              </Button>
+            ) : null}
           </div>
         </Field>
         <label className="checkbox-row">

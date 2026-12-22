@@ -10,6 +10,8 @@ export interface Transport {
   call<T = unknown>(method: string, params?: unknown): Promise<T>;
   subscribe(handler: (event: DaemonEvent) => void): () => void;
   onConnection?(handler: (status: ConnectionStatus) => void): () => void;
+  /** Close any background connection (used on logout/session loss). */
+  disconnect?(): void;
 }
 
 export class ApiError extends Error {
@@ -65,4 +67,13 @@ export function getTransport(): Transport {
 
 export function setTransport(transport: Transport | null): void {
   activeTransport = transport;
+}
+
+/** True when the active transport is the browser HTTP API (filebox-web). */
+export function isWebHost(): boolean {
+  try {
+    return getTransport().kind === "http";
+  } catch {
+    return false;
+  }
 }

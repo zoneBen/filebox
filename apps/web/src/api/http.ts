@@ -18,6 +18,10 @@ function enc(value: unknown): string {
 export function httpRequestFor(method: string, rawParams: unknown): HttpRequestSpec | null {
   const params = (rawParams ?? {}) as Record<string, unknown>;
   switch (method) {
+    case "auth.login":
+      return { method: "POST", path: "/api/auth/login", body: params };
+    case "auth.logout":
+      return { method: "POST", path: "/api/auth/logout", body: {} };
     case "system.ping":
       return { method: "GET", path: "/api/system/ping" };
     case "system.app_info":
@@ -202,6 +206,27 @@ export function createHttpTransport(baseUrl = ""): Transport {
     }
   }
 
+  function closeSocket(): void {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    reconnectDelay = 500;
+    if (socket) {
+      const ws = socket;
+      socket = null;
+      ws.onopen = null;
+      ws.onmessage = null;
+      ws.onclose = null;
+      ws.onerror = null;
+      try {
+        ws.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+
   return {
     kind: "http",
     async call<T = unknown>(method: string, params?: unknown): Promise<T> {
@@ -257,6 +282,9 @@ export function createHttpTransport(baseUrl = ""): Transport {
       return () => {
         connectionHandlers.delete(handler);
       };
+    },
+    disconnect(): void {
+      closeSocket();
     },
   };
 }

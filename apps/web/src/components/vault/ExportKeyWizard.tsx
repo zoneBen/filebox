@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from "react";
 
 import { pickSavePath } from "../../api/native";
-import { getTransport, toApiError } from "../../api/transport";
+import { getTransport, isWebHost, toApiError } from "../../api/transport";
 import type { KeyExportResult, VaultSummary } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
@@ -20,6 +20,7 @@ interface ExportKeyWizardProps {
 export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProps) {
   const { t, errorText } = useI18n();
   const addToast = useUiStore((state) => state.addToast);
+  const webHost = isWebHost();
   const [protection, setProtection] = useState<Protection>("passphrase");
   const [passphrase, setPassphrase] = useState("");
   const [confirmPassphrase, setConfirmPassphrase] = useState("");
@@ -43,7 +44,7 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
     event.preventDefault();
     setError(null);
     const outPath = outputPath.trim();
-    if (!outPath) {
+    if (!outPath && !webHost) {
       setError(t("fields.outputPathRequired"));
       return;
     }
@@ -182,7 +183,12 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
         </label>
       )}
 
-      <Field label={t("fields.outputPath")} htmlFor="export-path" error={error ?? undefined}>
+      <Field
+        label={t("fields.outputPath")}
+        htmlFor="export-path"
+        error={error ?? undefined}
+        hint={webHost ? t("export.webPathHint") : undefined}
+      >
         <div className="input-group">
           <input
             id="export-path"
@@ -190,11 +196,17 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
             value={outputPath}
             aria-invalid={Boolean(error)}
             onChange={(event) => setOutputPath(event.target.value)}
-            placeholder={t("fields.outputPathPlaceholder")}
+            placeholder={
+              webHost
+                ? t("export.defaultPathPlaceholder")
+                : t("fields.outputPathPlaceholder")
+            }
           />
-          <Button variant="secondary" onClick={() => void browse()}>
-            {t("common.browse")}
-          </Button>
+          {!webHost ? (
+            <Button variant="secondary" onClick={() => void browse()}>
+              {t("common.browse")}
+            </Button>
+          ) : null}
         </div>
       </Field>
 

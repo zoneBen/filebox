@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { getTransport, toApiError } from "../api/transport";
 import type { ConnectionStatus, PingResult } from "../api/types";
+import { useAuthStore } from "./auth";
 
 export type ConnectionValue = "connecting" | "connected" | "disconnected";
 
@@ -29,6 +30,9 @@ export const useConnectionStore = create<ConnectionState>((set) => ({
       return true;
     } catch (error) {
       const apiError = toApiError(error);
+      if (apiError.kind === "UNAUTHENTICATED") {
+        useAuthStore.getState().markUnauthenticated();
+      }
       set({ status: "disconnected", error: apiError.message });
       return false;
     }

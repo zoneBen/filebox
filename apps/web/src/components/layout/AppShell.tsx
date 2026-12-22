@@ -1,9 +1,11 @@
 import type { ReactNode } from "react";
 import { NavLink } from "react-router-dom";
 
+import { isWebHost } from "../../api/transport";
 import { useI18n } from "../../i18n";
+import { useAuthStore } from "../../stores/auth";
 import { useConnectionStore } from "../../stores/connection";
-import { ShieldIcon, SettingsIcon, FolderIcon } from "../ui/Icons";
+import { LockIcon, ShieldIcon, SettingsIcon, FolderIcon } from "../ui/Icons";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { Toaster } from "./Toaster";
 
@@ -14,6 +16,8 @@ interface AppShellProps {
 export function AppShell({ children }: AppShellProps) {
   const { t } = useI18n();
   const status = useConnectionStore((state) => state.status);
+  const logout = useAuthStore((state) => state.logout);
+  const webHost = isWebHost();
 
   const navClass = ({ isActive }: { isActive: boolean }) =>
     `nav-link${isActive ? " active" : ""}`;
@@ -64,6 +68,16 @@ export function AppShell({ children }: AppShellProps) {
             />
             <span>{connectionLabel}</span>
           </div>
+          {webHost ? (
+            <button
+              type="button"
+              className="sidebar-logout"
+              onClick={() => void logout()}
+            >
+              <LockIcon size={14} />
+              {t("nav.logout")}
+            </button>
+          ) : null}
         </div>
       </aside>
 

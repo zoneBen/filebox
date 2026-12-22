@@ -82,7 +82,8 @@ export interface VaultRegisterParams {
 export interface VaultImportParams {
   name: string;
   storage_path: string;
-  key_file_path: string;
+  key_file_path?: string;
+  key_content?: string | null;
   key_passphrase?: string | null;
   new_password: string;
   kdf?: KdfParams | null;

@@ -2,7 +2,7 @@ import { useState, type FormEvent } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { pickDirectory, pickKeyFile } from "../api/native";
-import { toApiError } from "../api/transport";
+import { isWebHost, toApiError } from "../api/transport";
 import type { KdfParams, VaultSummary } from "../api/types";
 import { ExportKeyWizard } from "../components/vault/ExportKeyWizard";
 import { Button } from "../components/ui/Button";
@@ -39,6 +39,7 @@ interface FormProps {
 
 function CreateVaultForm({ onCreated }: FormProps) {
   const { t, errorText } = useI18n();
+  const webHost = isWebHost();
   const createVault = useVaultsStore((state) => state.createVault);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
@@ -127,7 +128,11 @@ function CreateVaultForm({ onCreated }: FormProps) {
             placeholder={t("fields.namePlaceholder")}
           />
         </Field>
-        <Field label={t("fields.storagePath")} htmlFor="create-path">
+        <Field
+          label={t("fields.storagePath")}
+          htmlFor="create-path"
+          hint={webHost ? t("fields.storagePathWebHint") : undefined}
+        >
           <div className="input-group">
             <input
               id="create-path"
@@ -136,9 +141,11 @@ function CreateVaultForm({ onCreated }: FormProps) {
               onChange={(event) => setPath(event.target.value)}
               placeholder={t("fields.storagePathPlaceholder")}
             />
-            <Button variant="secondary" onClick={() => void browse()}>
-              {t("common.browse")}
-            </Button>
+            {!webHost ? (
+              <Button variant="secondary" onClick={() => void browse()}>
+                {t("common.browse")}
+              </Button>
+            ) : null}
           </div>
         </Field>
         <Field label={t("fields.password")} htmlFor="create-password">
@@ -248,6 +255,7 @@ function CreateVaultForm({ onCreated }: FormProps) {
 
 function OpenVaultForm() {
   const { t, errorText } = useI18n();
+  const webHost = isWebHost();
   const navigate = useNavigate();
   const registerVault = useVaultsStore((state) => state.registerVault);
   const unlockVault = useVaultsStore((state) => state.unlockVault);
@@ -302,7 +310,11 @@ function OpenVaultForm() {
             placeholder={t("fields.namePlaceholder")}
           />
         </Field>
-        <Field label={t("fields.storagePath")} htmlFor="open-path">
+        <Field
+          label={t("fields.storagePath")}
+          htmlFor="open-path"
+          hint={webHost ? t("fields.storagePathWebHint") : undefined}
+        >
           <div className="input-group">
             <input
               id="open-path"
@@ -311,9 +323,11 @@ function OpenVaultForm() {
               onChange={(event) => setPath(event.target.value)}
               placeholder={t("fields.storagePathPlaceholder")}
             />
-            <Button variant="secondary" onClick={() => void browse()}>
-              {t("common.browse")}
-            </Button>
+            {!webHost ? (
+              <Button variant="secondary" onClick={() => void browse()}>
+                {t("common.browse")}
+              </Button>
+            ) : null}
           </div>
         </Field>
         <Field label={t("fields.password")} htmlFor="open-password">
@@ -345,12 +359,15 @@ function OpenVaultForm() {
 
 function ImportKeyForm() {
   const { t, errorText } = useI18n();
+  const webHost = isWebHost();
   const navigate = useNavigate();
   const importVault = useVaultsStore((state) => state.importVault);
   const addToast = useUiStore((state) => state.addToast);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [keyPath, setKeyPath] = useState("");
+  const [keyContent, setKeyContent] = useState<string | null>(null);
+  const [keyFileName, setKeyFileName] = useState("");
   const [keyPassphrase, setKeyPassphrase] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
@@ -366,10 +383,37 @@ function ImportKeyForm() {
     if (selected) setKeyPath(selected);
   };
 
+  const onKeyFileSelected = async (file: File | undefined) => {
+    setError(null);
+    if (!file) {
+      setKeyContent(null);
+      setKeyFileName("");
+      return;
+    }
+    if (file.size > 1024 * 1024) {
+      setError(t("fields.keyFileTooLarge"));
+      setKeyContent(null);
+      setKeyFileName(file.name);
+      return;
+    }
+    try {
+      const content = await file.text();
+      setKeyContent(content);
+      setKeyFileName(file.name);
+    } catch {
+      setKeyContent(null);
+      setError(t("fields.keyFileReadError"));
+    }
+  };
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
-    if (!keyPath.trim()) return setError(t("fields.keyRequired"));
+    if (webHost) {
+      if (!keyContent) return setError(t("fields.keyRequired"));
+    } else if (!keyPath.trim()) {
+      return setError(t("fields.keyRequired"));
+    }
     if (!path.trim()) return setError(t("fields.pathRequired"));
     if (!password) return setError(t("fields.passwordRequired"));
     if (password.length < 8) return setError(t("fields.passwordTooShort"));
@@ -379,13 +423,16 @@ function ImportKeyForm() {
       const summary = await importVault({
         name: name.trim() || "Imported Vault",
         storage_path: path.trim(),
-        key_file_path: keyPath.trim(),
+        key_file_path: webHost ? "" : keyPath.trim(),
+        key_content: webHost ? keyContent : null,
         key_passphrase: keyPassphrase ? keyPassphrase : null,
         new_password: password,
         kdf: null,
       });
       setPassword("");
       setKeyPassphrase("");
+      setKeyContent(null);
+      setKeyFileName("");
       addToast({ level: "success", title: t("toast.unlocked"), message: summary.name });
       navigate(`/vault/${summary.id}`);
     } catch (err) {
@@ -403,21 +450,45 @@ function ImportKeyForm() {
         <p className="panel-subtitle">{t("onboarding.import.hint")}</p>
       </div>
       <div className="form-grid">
-        <Field label={t("fields.keyFile")} htmlFor="import-key">
-          <div className="input-group">
+        {webHost ? (
+          <Field
+            label={t("fields.keyFile")}
+            htmlFor="import-key-file"
+            hint={
+              keyFileName
+                ? t("fields.keyFileUploaded", { name: keyFileName })
+                : t("fields.keyFileUploadHint")
+            }
+          >
             <input
-              id="import-key"
+              id="import-key-file"
               className="input"
-              value={keyPath}
-              onChange={(event) => setKeyPath(event.target.value)}
-              placeholder={t("fields.keyFilePlaceholder")}
+              type="file"
+              accept=".fbkey,application/json"
+              onChange={(event) => void onKeyFileSelected(event.target.files?.[0])}
             />
-            <Button variant="secondary" onClick={() => void browseKey()}>
-              {t("common.browse")}
-            </Button>
-          </div>
-        </Field>
-        <Field label={t("fields.storagePath")} htmlFor="import-path">
+          </Field>
+        ) : (
+          <Field label={t("fields.keyFile")} htmlFor="import-key">
+            <div className="input-group">
+              <input
+                id="import-key"
+                className="input"
+                value={keyPath}
+                onChange={(event) => setKeyPath(event.target.value)}
+                placeholder={t("fields.keyFilePlaceholder")}
+              />
+              <Button variant="secondary" onClick={() => void browseKey()}>
+                {t("common.browse")}
+              </Button>
+            </div>
+          </Field>
+        )}
+        <Field
+          label={t("fields.storagePath")}
+          htmlFor="import-path"
+          hint={webHost ? t("fields.storagePathWebHint") : undefined}
+        >
           <div className="input-group">
             <input
               id="import-path"
@@ -426,9 +497,11 @@ function ImportKeyForm() {
               onChange={(event) => setPath(event.target.value)}
               placeholder={t("fields.storagePathPlaceholder")}
             />
-            <Button variant="secondary" onClick={() => void browseDir()}>
-              {t("common.browse")}
-            </Button>
+            {!webHost ? (
+              <Button variant="secondary" onClick={() => void browseDir()}>
+                {t("common.browse")}
+              </Button>
+            ) : null}
           </div>
         </Field>
         <Field label={`${t("fields.name")} (${t("common.optional")})`} htmlFor="import-name">

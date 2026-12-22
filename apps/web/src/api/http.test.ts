@@ -41,6 +41,16 @@ describe("httpRequestFor", () => {
       path: "/api/config",
       body: { log_level: "debug" },
     });
+    expect(httpRequestFor("auth.login", { token: "tok" })).toEqual({
+      method: "POST",
+      path: "/api/auth/login",
+      body: { token: "tok" },
+    });
+    expect(httpRequestFor("auth.logout", {})).toEqual({
+      method: "POST",
+      path: "/api/auth/logout",
+      body: {},
+    });
     expect(httpRequestFor("unknown.method", {})).toBeNull();
   });
 });
