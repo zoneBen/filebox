@@ -59,6 +59,38 @@ pub enum Error {
     #[error("invalid argument: {0}")]
     InvalidArgument(&'static str),
 
+    /// Plaintext relative path is malformed.
+    #[error("invalid path: {0}")]
+    InvalidPath(&'static str),
+
+    /// Requested entry does not exist.
+    #[error("not found")]
+    NotFound,
+
+    /// Entry already exists.
+    #[error("already exists")]
+    AlreadyExists,
+
+    /// Path component is not a directory.
+    #[error("not a directory")]
+    NotADirectory,
+
+    /// Expected a file but found a directory.
+    #[error("is a directory")]
+    IsADirectory,
+
+    /// Directory cannot be removed because it is not empty.
+    #[error("directory not empty")]
+    DirectoryNotEmpty,
+
+    /// Operation requires read or write access the handle does not have.
+    #[error("permission denied: {0}")]
+    PermissionDenied(&'static str),
+
+    /// Feature/entry type is not supported in format v1.
+    #[error("unsupported: {0}")]
+    Unsupported(&'static str),
+
     /// File exceeds the format's maximum supported plaintext size.
     #[error("file too large for the FileBox format")]
     FileTooLarge,

@@ -10,6 +10,7 @@ pub mod crypto;
 pub mod encoding;
 pub mod error;
 pub mod format;
+pub mod repo;
 mod util;
 pub mod vault;
 

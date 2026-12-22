@@ -1,7 +1,7 @@
 //! Vault lifecycle: configuration, identity, sessions and management.
 
 pub mod config;
-mod fsutil;
+pub(crate) mod fsutil;
 pub mod id;
 pub mod manager;
 pub mod session;
