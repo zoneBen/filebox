@@ -32,7 +32,7 @@ pub struct VaultRepo {
 }
 
 pub(crate) struct RepoInner {
-    pub(crate) session: VaultSession,
+    pub(crate) session: Arc<VaultSession>,
     pub(crate) root: PathBuf,
     pub(crate) tree_lock: RwLock<()>,
     pub(crate) dir_cache: DirMetaCache,
@@ -48,6 +48,12 @@ pub(crate) struct OpenRecord {
 impl VaultRepo {
     /// Wrap an unlocked vault session in a repository handle.
     pub fn new(session: VaultSession) -> Self {
+        Self::from_arc(Arc::new(session))
+    }
+
+    /// Wrap a shared unlocked vault session (used when multiple mounts or
+    /// operations share one daemon-side session).
+    pub fn from_arc(session: Arc<VaultSession>) -> Self {
         let root = session.root().to_path_buf();
         Self {
             inner: Arc::new(RepoInner {
