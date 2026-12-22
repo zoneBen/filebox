@@ -42,8 +42,8 @@ impl UdsListener {
         let cred = stream.peer_cred()?;
         let my_uid = rustix::process::geteuid().as_raw();
         let my_gid = rustix::process::getegid().as_raw();
-        let peer_uid = cred.uid() as u32;
-        let peer_gid = cred.gid() as u32;
+        let peer_uid = cred.uid();
+        let peer_gid = cred.gid();
         let peer_pid = cred.pid().unwrap_or(0);
         if !peer_is_authorized(my_uid, my_gid, peer_uid, peer_gid, peer_pid) {
             return Err(io::Error::new(
