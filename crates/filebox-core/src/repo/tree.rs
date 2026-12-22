@@ -30,6 +30,8 @@ pub struct EntryInfo {
     pub size: u64,
     /// On-disk ciphertext size in bytes (0 for directories).
     pub ciphertext_size: u64,
+    /// Underlying ciphertext file/directory access time.
+    pub accessed: Option<SystemTime>,
     /// Underlying ciphertext file/directory modification time.
     pub modified: Option<SystemTime>,
 }
@@ -127,6 +129,7 @@ impl VaultRepo {
                 kind: EntryKind::Directory,
                 size: 0,
                 ciphertext_size: 0,
+                accessed: md.accessed().ok(),
                 modified: md.modified().ok(),
             });
         }
@@ -148,6 +151,7 @@ impl VaultRepo {
                 kind: EntryKind::Directory,
                 size: 0,
                 ciphertext_size: 0,
+                accessed: md.accessed().ok(),
                 modified: md.modified().ok(),
             });
         }
@@ -169,8 +173,44 @@ impl VaultRepo {
             kind: EntryKind::File,
             size,
             ciphertext_size: ct_len,
+            accessed: md.accessed().ok(),
             modified: md.modified().ok(),
         })
+    }
+
+    /// Set the underlying ciphertext file/directory access and modification
+    /// times. `None` leaves that timestamp unchanged.
+    pub fn set_times(
+        &self,
+        path: &PlainRelPath,
+        atime: Option<SystemTime>,
+        mtime: Option<SystemTime>,
+    ) -> Result<()> {
+        if atime.is_none() && mtime.is_none() {
+            return Ok(());
+        }
+        let _guard = self.inner.tree_write();
+        if !path.is_root() && self.inner.is_pending_delete(&path.to_string()) {
+            return Err(Error::NotFound);
+        }
+        let target = if path.is_root() {
+            self.root().to_path_buf()
+        } else {
+            self.resolve_entry_locked(path)?.cipher_abs
+        };
+        let md = fs::symlink_metadata(&target).map_err(map_io)?;
+        if md.file_type().is_symlink() {
+            return Err(Error::Unsupported("symbolic links are not supported"));
+        }
+        let mut times = std::fs::FileTimes::new();
+        if let Some(atime) = atime {
+            times = times.set_accessed(atime);
+        }
+        if let Some(mtime) = mtime {
+            times = times.set_modified(mtime);
+        }
+        std::fs::set_times(&target, times).map_err(Error::Io)?;
+        Ok(())
     }
 
     /// List a directory, decrypting entry names and hiding internal files.

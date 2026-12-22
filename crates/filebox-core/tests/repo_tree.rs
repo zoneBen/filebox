@@ -1,5 +1,7 @@
 mod common;
 
+use std::time::{Duration, UNIX_EPOCH};
+
 use common::{p, raw_entries, TestVault};
 use filebox_core::error::Error;
 use filebox_core::repo::{DirEntry, EntryKind, OpenOptions};
@@ -538,5 +540,45 @@ fn corrupt_dir_meta_and_unknown_ciphertext_names_are_reported() {
     assert!(matches!(
         vault3.repo.read_dir(&p("")),
         Err(Error::CorruptFile(_))
+    ));
+}
+
+#[test]
+fn set_times_updates_underlying_metadata() {
+    let vault = TestVault::new();
+    let path = p("times.txt");
+    vault.repo.write_file(&path, b"timestamped").unwrap();
+
+    let atime = UNIX_EPOCH + Duration::from_secs(1_500_000_000);
+    let mtime = UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+    vault
+        .repo
+        .set_times(&path, Some(atime), Some(mtime))
+        .unwrap();
+    let info = vault.repo.stat(&path).unwrap();
+    assert_eq!(info.modified, Some(mtime));
+    assert_eq!(info.accessed, Some(atime));
+
+    // Updating only mtime preserves the access time.
+    let mtime2 = UNIX_EPOCH + Duration::from_secs(1_650_000_000);
+    vault.repo.set_times(&path, None, Some(mtime2)).unwrap();
+    let info = vault.repo.stat(&path).unwrap();
+    assert_eq!(info.modified, Some(mtime2));
+    assert_eq!(info.accessed, Some(atime));
+
+    // Updating only atime preserves the modification time.
+    let atime2 = UNIX_EPOCH + Duration::from_secs(1_550_000_000);
+    vault.repo.set_times(&path, Some(atime2), None).unwrap();
+    let info = vault.repo.stat(&path).unwrap();
+    assert_eq!(info.modified, Some(mtime2));
+    assert_eq!(info.accessed, Some(atime2));
+
+    // No-op update succeeds; missing path is NotFound.
+    vault.repo.set_times(&path, None, None).unwrap();
+    assert!(matches!(
+        vault
+            .repo
+            .set_times(&p("missing"), Some(atime), Some(mtime)),
+        Err(Error::NotFound)
     ));
 }
