@@ -5,6 +5,7 @@ members = [
   "crates/filebox-ipc",
   "crates/filebox-mount",
   "crates/filebox-mount-fuse",
+  "crates/filebox-mount-win",
 ]
 
 [workspace.package]

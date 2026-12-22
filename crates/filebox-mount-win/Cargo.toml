@@ -1,0 +1,23 @@
+[package]
+name = "filebox-mount-win"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FileBox Windows Dokan mount adapter"
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+dokan = "0.3.1"
+dokan-sys = "0.3.1"
+filebox-core = { path = "../filebox-core" }
+filebox-mount = { path = "../filebox-mount" }
+log = "0.4"
+widestring = "0.4.3"
+winapi = { version = "0.3.9", features = ["ntstatus", "winnt", "minwindef", "winerror"] }
+
+[dev-dependencies]
+tempfile.workspace = true
