@@ -137,9 +137,12 @@ crates/filebox-mount/src/
 ├── ops.rs                 # VfsOps 门面：lookup/getattr/readdir/open/read/write/
 │                          #   create/unlink/mkdir/rmdir/rename/truncate/setattr/
 │                          #   statfs/flush/release
-├── cache.rs               # 属性缓存（TTL）与目录项缓存
-├── locking.rs             # 路径锁/句柄锁（parking_lot 或 tokio 同步封装）
-└── events.rs              # 变更事件回调 trait（通知 daemon 同步调度）
+├── cache.rs               # 属性缓存（TTL），readdir 每次真实扫描
+├── locking.rs             # 目录树级 RwLock（文件数据由 core 共享 FileState 互斥）
+├── events.rs              # 变更事件回调 trait（通知 daemon 同步调度）
+├── config.rs              # VfsConfig（uid/gid、只读、attr TTL、默认权限、事件 sink）
+├── error.rs               # VfsError 及 core Error → VfsError 映射
+└── statfs.rs              # 底层卷统计（Unix rustix statvfs；其他平台回退值）
 ```
 
 `VfsOps` 为同步接口（驱动回调通常在工作线程中），内部调用 `filebox-core::repo`。

@@ -145,7 +145,9 @@ pub trait VfsOps {
 
 ## 6. FUSE 适配（Linux）
 
-- `fuser` 默认多线程会话；`fuser::Filesystem` 方法签名与 `VfsOps` 对应。
+- 实现采用 `fuser 0.23`（纯 Rust 实现，不链接 libfuse；运行时通过系统 `fusermount3` 挂载/卸载，安装包依赖 `fuse3`）。
+- `fuser` 多线程会话（默认 4 个工作线程）；`fuser::Filesystem` 回调经 `filebox-mount-fuse` 转换为 `VfsOps` 调用。
+- 本地开发/挂载调试：`scripts/dev-mount-linux.sh <vault-root> <mount-point>`（驱动 `examples/mount_dev.rs`，密码通过 `FILEBOX_PASSWORD` 或终端无回显输入）。
 - 支持的 FUSE 操作：`lookup, getattr, setattr, readlink(ENOSYS), mkdir, unlink, rmdir, rename, open, read, write, flush, release, fsync, opendir, readdir, releasedir, statfs, create, access, init, destroy`。
 - `access`：根据只读挂载/读写挂载与权限位简化处理（读写挂载全部允许，只读挂载拒绝 W_OK）。
 - 挂载参数：`FSName=filebox`、`Subtype=filebox`、`DefaultPermissions=false`、`AutoUnmount=true`、可选 `AllowOther`（受 `/etc/fuse.conf` 限制，默认关闭）与只读 `RO`。
