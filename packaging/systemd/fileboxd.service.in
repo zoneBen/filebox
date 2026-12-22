@@ -1,0 +1,22 @@
+[Unit]
+Description=FileBox Encrypted Vault Daemon
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=filebox
+Group=filebox
+Environment=FILEBOX_HOME=@PREFIX@
+Environment=RUST_LOG=info
+ExecStart=@PREFIX@/bin/fileboxd --foreground
+WorkingDirectory=@PREFIX@
+Restart=on-failure
+RestartSec=2
+LimitNOFILE=65536
+TimeoutStopSec=30
+ProtectSystem=full
+ReadWritePaths=@PREFIX@
+
+[Install]
+WantedBy=multi-user.target

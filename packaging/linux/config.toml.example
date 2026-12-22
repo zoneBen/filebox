@@ -1,0 +1,15 @@
+version = 1
+
+[general]
+language = "zh-CN"
+log_level = "info"
+attr_ttl_ms = 1000
+
+[web]
+enabled = true
+bind = "127.0.0.1"
+port = 24119
+
+[mount]
+default_uid = 1000
+default_gid = 1000

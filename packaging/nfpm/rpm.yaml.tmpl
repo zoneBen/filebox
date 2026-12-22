@@ -1,0 +1,45 @@
+name: filebox
+arch: "__RPM_ARCH__"
+platform: linux
+version: "__VERSION__"
+release: "1"
+section: utils
+maintainer: "FileBox Maintainers"
+description: |
+  FileBox encrypted vault daemon and CLI.
+  Encrypts files at rest, mounts a virtual disk (FUSE), and syncs ciphertext
+  with WebDAV / OpenList. Includes a built-in localhost web UI.
+vendor: FileBox
+homepage: "https://github.com/OWNER/filebox"
+license: "MIT"
+requires:
+  - glibc >= __GLIBC_MIN__
+  - systemd
+contents:
+  - src: __BIN_DIR__/fileboxd
+    dst: /opt/apps/filebox/bin/fileboxd
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: __BIN_DIR__/fileboxctl
+    dst: /opt/apps/filebox/bin/fileboxctl
+    file_info:
+      mode: 0755
+      owner: root
+      group: root
+  - src: packaging/systemd/fileboxd.service
+    dst: /etc/systemd/system/fileboxd.service
+    file_info:
+      mode: 0644
+      owner: root
+      group: root
+  - src: packaging/linux/config.toml.example
+    dst: /opt/apps/filebox/config/config.toml.example
+    file_info:
+      mode: 0640
+      owner: filebox
+      group: filebox
+scripts:
+  postinstall: packaging/linux/postinstall.sh
+  preremove: packaging/linux/preremove.sh
