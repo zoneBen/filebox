@@ -8,10 +8,12 @@ pub mod events;
 pub mod handlers;
 pub mod mount_manager;
 pub mod state;
+pub mod sync_manager;
 pub mod vault_registry;
 pub mod web_backend;
 
 pub use daemon::Daemon;
 pub use error::DaemonError;
 pub use state::AppState;
+pub use sync_manager::SyncManager;
 pub use web_backend::DaemonWebBackend;

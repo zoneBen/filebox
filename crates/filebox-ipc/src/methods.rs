@@ -260,6 +260,204 @@ pub struct ConfigUpdateParams {
     pub web_port: Option<u16>,
 }
 
+/// Options for a sync target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyncTargetOptions {
+    pub enabled: bool,
+    pub auto_sync: bool,
+    pub interval_secs: u64,
+    pub conflict_policy: String,
+    pub exclude: Vec<String>,
+}
+
+impl Default for SyncTargetOptions {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            auto_sync: true,
+            interval_secs: 300,
+            conflict_policy: "keep_both".to_string(),
+            exclude: Vec::new(),
+        }
+    }
+}
+
+/// `sync.target.add` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncTargetAddParams {
+    pub vault_id: String,
+    pub name: String,
+    /// `webdav` or `openlist`.
+    pub backend: String,
+    #[serde(default)]
+    pub root: String,
+    /// Backend-specific non-secret options (URL, username, etc).
+    #[serde(default)]
+    pub config: Value,
+    /// Backend-specific secrets (WebDAV password or OpenList token).
+    #[serde(default)]
+    pub secrets: Value,
+    #[serde(default)]
+    pub options: SyncTargetOptions,
+}
+
+/// Partial update for a sync target.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SyncTargetPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_sync: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exclude: Option<Vec<String>>,
+}
+
+/// `sync.target.update` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncTargetUpdateParams {
+    pub target_id: String,
+    pub patch: SyncTargetPatch,
+}
+
+/// `sync.target.remove` params.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncTargetRemoveParams {
+    pub target_id: String,
+    #[serde(default)]
+    pub delete_state_db: bool,
+}
+
+/// Params containing only a target id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncTargetIdParams {
+    pub target_id: String,
+}
+
+/// `sync.targets.list` params.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncTargetsListParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vault_id: Option<String>,
+}
+
+/// `sync.target.test` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncTargetTestResult {
+    pub ok: bool,
+    pub latency_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+/// `sync.run` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncRunResult {
+    pub started: bool,
+}
+
+/// Sync progress counters.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncProgress {
+    pub done: u64,
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+}
+
+/// Summary of the last completed sync round.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSummaryInfo {
+    pub uploaded: u64,
+    pub downloaded: u64,
+    pub deleted: u64,
+    pub conflicts: u64,
+    pub errors: u64,
+    pub scanned_local: usize,
+    pub scanned_remote: usize,
+    pub started_at: String,
+    pub finished_at: String,
+}
+
+/// High-level sync worker state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncRunState {
+    #[default]
+    Idle,
+    Queued,
+    Running,
+    Error,
+}
+
+/// Runtime status for a sync target.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStatusInfo {
+    pub target_id: String,
+    pub vault_id: String,
+    pub state: SyncRunState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<SyncProgress>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<SyncSummaryInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sync_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_planned_at: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default)]
+    pub running: bool,
+}
+
+/// Sync target record plus runtime status (never contains secrets).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncTargetInfo {
+    pub id: String,
+    pub vault_id: String,
+    pub name: String,
+    pub backend: String,
+    pub root: String,
+    pub enabled: bool,
+    pub auto_sync: bool,
+    pub interval_secs: u64,
+    pub conflict_policy: String,
+    pub exclude: Vec<String>,
+    pub config: Value,
+    pub has_secret: bool,
+    pub status: SyncStatusInfo,
+}
+
+/// Conflict record returned by `sync.conflicts.list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ConflictRecordInfo {
+    pub id: i64,
+    pub rel_path: String,
+    pub conflict_path: String,
+    pub detected_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_at: Option<String>,
+    pub local_kept: bool,
+}
+
 /// `events.subscribe` params.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SubscribeParams {

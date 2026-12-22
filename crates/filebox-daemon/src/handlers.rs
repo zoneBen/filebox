@@ -25,6 +25,7 @@ use crate::config::{AppConfig, VaultRecord};
 use crate::error::DaemonError;
 use crate::mount_manager::{mount_platform, serial_from_vault_id, MountManager};
 use crate::state::AppState;
+use crate::sync_manager::{self, DaemonVfsSink};
 
 /// Dispatch an RPC request to its handler and build a response.
 pub fn dispatch(state: &Arc<AppState>, request: &RpcRequest) -> RpcResponse {
@@ -72,6 +73,16 @@ fn handle_method(
         KEY_CHANGE_PASSWORD => handle_key_change_password(state, parse_params(params)?),
         CONFIG_GET => handle_config_get(state),
         CONFIG_UPDATE => handle_config_update(state, parse_params(params)?),
+        SYNC_TARGETS_LIST => handle_sync_targets_list(state, parse_params(params)?),
+        SYNC_TARGET_ADD => handle_sync_target_add(state, parse_params(params)?),
+        SYNC_TARGET_UPDATE => handle_sync_target_update(state, parse_params(params)?),
+        SYNC_TARGET_REMOVE => handle_sync_target_remove(state, parse_params(params)?),
+        SYNC_TARGET_TEST => handle_sync_target_test(state, parse_params(params)?),
+        SYNC_RUN => handle_sync_run(state, parse_params(params)?),
+        SYNC_PAUSE => handle_sync_pause(state, parse_params(params)?),
+        SYNC_RESUME => handle_sync_resume(state, parse_params(params)?),
+        SYNC_STATUS => handle_sync_status(state, parse_params(params)?),
+        SYNC_CONFLICTS_LIST => handle_sync_conflicts_list(state, parse_params(params)?),
         EVENTS_SUBSCRIBE => {
             let _: SubscribeParams = parse_params(params)?;
             Ok(json!({}))
@@ -412,6 +423,15 @@ fn handle_vault_remove(
 ) -> Result<Value, DaemonError> {
     let _admin = lock_admin(state);
     {
+        let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        if manager.has_targets_for_vault(&params.vault_id) {
+            return Err(DaemonError::business(
+                "VAULT_HAS_SYNC_TARGETS",
+                "remove sync targets for this vault before removing it",
+            ));
+        }
+    }
+    {
         let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
         if mounts.has_mount_for_vault(&params.vault_id) {
             return Err(DaemonError::business(
@@ -496,6 +516,10 @@ fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, Dae
         gid: config.mount.default_gid,
         read_only: params.read_only,
         attr_ttl: Duration::from_millis(config.general.attr_ttl_ms),
+        event_sink: Some(Arc::new(DaemonVfsSink {
+            state: Arc::downgrade(state),
+            vault_id: params.vault_id.clone(),
+        })),
         ..VfsConfig::default()
     };
     let repo = VaultRepo::from_arc(session);
@@ -722,6 +746,146 @@ fn apply_config_update(config: &mut AppConfig, params: &ConfigUpdateParams) {
     if let Some(port) = params.web_port {
         config.web.port = port;
     }
+}
+
+fn sync_target_info(state: &AppState, target_id: &str) -> Result<SyncTargetInfo, DaemonError> {
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    let vault_id = manager
+        .target_vault_id(target_id)
+        .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))?;
+    manager
+        .list_targets(Some(&vault_id))
+        .into_iter()
+        .find(|info| info.id == target_id)
+        .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))
+}
+
+fn handle_sync_targets_list(
+    state: &Arc<AppState>,
+    params: SyncTargetsListParams,
+) -> Result<Value, DaemonError> {
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    let targets = manager.list_targets(params.vault_id.as_deref());
+    to_json(&targets)
+}
+
+fn handle_sync_target_add(
+    state: &Arc<AppState>,
+    params: SyncTargetAddParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        if vaults.record(&params.vault_id).is_none() {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        }
+    }
+    let record = {
+        let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.add_target(&state.paths, params)?
+    };
+    sync_manager::ensure_worker(state, &record.id);
+    let info = sync_target_info(state, &record.id)?;
+    to_json(&info)
+}
+
+fn handle_sync_target_update(
+    state: &Arc<AppState>,
+    params: SyncTargetUpdateParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let record = {
+        let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.update_target(&state.paths, &params.target_id, params.patch)?
+    };
+    sync_manager::ensure_worker(state, &record.id);
+    let info = sync_target_info(state, &record.id)?;
+    to_json(&info)
+}
+
+fn handle_sync_target_remove(
+    state: &Arc<AppState>,
+    params: SyncTargetRemoveParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager.remove_target(&state.paths, &params.target_id, params.delete_state_db)?;
+    Ok(json!({}))
+}
+
+fn handle_sync_target_test(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let backend = sync_manager::backend_for_target(state, &params.target_id)?;
+    let handle = state
+        .runtime_handle()
+        .ok_or_else(|| DaemonError::Internal("no async runtime for sync test".to_string()))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    handle.spawn(async move {
+        let result = sync_manager::run_ping(backend).await;
+        let _ = tx.send(result);
+    });
+    let result = rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| DaemonError::business("SYNC_TIMEOUT", "sync connection test timed out"))?;
+    to_json(&result)
+}
+
+fn handle_sync_run(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    sync_manager::ensure_worker(state, &params.target_id);
+    {
+        let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.trigger_run(&params.target_id)?;
+    }
+    to_json(&SyncRunResult { started: true })
+}
+
+fn handle_sync_pause(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager.set_paused(&params.target_id, true)?;
+    Ok(json!({}))
+}
+
+fn handle_sync_resume(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager.set_paused(&params.target_id, false)?;
+    Ok(json!({}))
+}
+
+fn handle_sync_status(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    let status = manager.status(&params.target_id)?;
+    to_json(&status)
+}
+
+fn handle_sync_conflicts_list(
+    state: &Arc<AppState>,
+    params: SyncTargetIdParams,
+) -> Result<Value, DaemonError> {
+    let vault_id = {
+        let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager
+            .target_vault_id(&params.target_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))?
+    };
+    let conflicts = sync_manager::list_conflicts(state.paths(), &params.target_id, &vault_id)?;
+    to_json(&conflicts)
 }
 
 #[cfg(test)]

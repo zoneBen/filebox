@@ -19,7 +19,9 @@ clap.workspace = true
 filebox-core = { path = "../filebox-core" }
 filebox-ipc = { path = "../filebox-ipc" }
 filebox-mount = { path = "../filebox-mount" }
+filebox-sync = { path = "../filebox-sync" }
 filebox-web = { path = "../filebox-web" }
+hex.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -39,6 +41,7 @@ rustix = { version = "1", features = ["process"] }
 filebox-mount-win = { path = "../filebox-mount-win" }
 
 [dev-dependencies]
+axum.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

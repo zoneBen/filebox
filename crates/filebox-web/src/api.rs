@@ -454,6 +454,134 @@ pub(crate) async fn events_subscribe(
     Ok(ok_json(data))
 }
 
+// ---- Sync ----
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct SyncListQuery {
+    #[serde(default)]
+    vault_id: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub(crate) struct SyncRemoveQuery {
+    #[serde(default)]
+    delete_state_db: Option<bool>,
+}
+
+pub(crate) async fn sync_targets_list(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<SyncListQuery>,
+) -> Result<Response, WebError> {
+    let params = match query.vault_id {
+        Some(vault_id) => json!({ "vault_id": vault_id }),
+        None => json!({}),
+    };
+    call_authed(&state, &headers, SYNC_TARGETS_LIST, params).await
+}
+
+pub(crate) async fn sync_target_add(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, WebError> {
+    state.require_session(&headers)?;
+    let params = Value::Object(parse_body(&body)?);
+    let data = dispatch(&state, SYNC_TARGET_ADD, params).await?;
+    Ok(ok_json(data))
+}
+
+pub(crate) async fn sync_target_update(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Response, WebError> {
+    state.require_session(&headers)?;
+    let patch = Value::Object(parse_body(&body)?);
+    let params = json!({ "target_id": id, "patch": patch });
+    let data = dispatch(&state, SYNC_TARGET_UPDATE, params).await?;
+    Ok(ok_json(data))
+}
+
+pub(crate) async fn sync_target_remove(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    Query(query): Query<SyncRemoveQuery>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        SYNC_TARGET_REMOVE,
+        json!({
+            "target_id": id,
+            "delete_state_db": query.delete_state_db.unwrap_or(false),
+        }),
+    )
+    .await
+}
+
+pub(crate) async fn sync_target_test(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        SYNC_TARGET_TEST,
+        json!({ "target_id": id }),
+    )
+    .await
+}
+
+pub(crate) async fn sync_run(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, SYNC_RUN, json!({ "target_id": id })).await
+}
+
+pub(crate) async fn sync_pause(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, SYNC_PAUSE, json!({ "target_id": id })).await
+}
+
+pub(crate) async fn sync_resume(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, SYNC_RESUME, json!({ "target_id": id })).await
+}
+
+pub(crate) async fn sync_status(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, SYNC_STATUS, json!({ "target_id": id })).await
+}
+
+pub(crate) async fn sync_conflicts(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        SYNC_CONFLICTS_LIST,
+        json!({ "target_id": id }),
+    )
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

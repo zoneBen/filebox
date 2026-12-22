@@ -226,6 +226,22 @@ fn build_router(state: Arc<WebState>) -> Router {
             "/api/config",
             get(api::config_get).patch(api::config_update),
         )
+        .route(
+            "/api/sync/targets",
+            get(api::sync_targets_list).post(api::sync_target_add),
+        )
+        .route(
+            "/api/sync/targets/{id}",
+            get(api::sync_status)
+                .patch(api::sync_target_update)
+                .delete(api::sync_target_remove),
+        )
+        .route("/api/sync/targets/{id}/status", get(api::sync_status))
+        .route("/api/sync/targets/{id}/test", post(api::sync_target_test))
+        .route("/api/sync/targets/{id}/run", post(api::sync_run))
+        .route("/api/sync/targets/{id}/pause", post(api::sync_pause))
+        .route("/api/sync/targets/{id}/resume", post(api::sync_resume))
+        .route("/api/sync/targets/{id}/conflicts", get(api::sync_conflicts))
         .route("/api/events/subscribe", post(api::events_subscribe))
         .fallback(static_handler)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))

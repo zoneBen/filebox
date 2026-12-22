@@ -11,6 +11,7 @@ use crate::config::{AppConfig, VaultRegistryFile};
 use crate::error::DaemonError;
 use crate::events::EventBus;
 use crate::mount_manager::MountManager;
+use crate::sync_manager::SyncManager;
 use crate::vault_registry::VaultRuntime;
 
 /// Shared state used by all IPC handlers and the daemon loop.
@@ -21,6 +22,8 @@ pub struct AppState {
     pub(crate) config: RwLock<AppConfig>,
     pub(crate) vaults: Mutex<VaultRuntime>,
     pub(crate) mounts: Mutex<MountManager>,
+    pub(crate) sync: Mutex<SyncManager>,
+    pub(crate) runtime: Option<tokio::runtime::Handle>,
     pub(crate) events: EventBus,
     pub(crate) shutdown_tx: watch::Sender<bool>,
     pub(crate) admin_lock: Mutex<()>,
@@ -32,6 +35,8 @@ impl AppState {
         paths.create_dirs()?;
         let config = AppConfig::load_or_create(&paths)?;
         let registry = VaultRegistryFile::load_or_default(&paths)?;
+        let sync = SyncManager::load(&paths)?;
+        let runtime = tokio::runtime::Handle::try_current().ok();
         let (shutdown_tx, _) = watch::channel(false);
         Ok(Self {
             paths,
@@ -40,6 +45,8 @@ impl AppState {
             config: RwLock::new(config),
             vaults: Mutex::new(VaultRuntime::new(registry.vaults)),
             mounts: Mutex::new(MountManager::new()),
+            sync: Mutex::new(sync),
+            runtime,
             events: EventBus::new(256),
             shutdown_tx,
             admin_lock: Mutex::new(()),
@@ -69,6 +76,11 @@ impl AppState {
         &self.events
     }
 
+    /// Tokio runtime handle captured at startup (if any).
+    pub fn runtime_handle(&self) -> Option<tokio::runtime::Handle> {
+        self.runtime.clone()
+    }
+
     /// Seconds since daemon startup.
     pub fn uptime_secs(&self) -> u64 {
         self.started_at.elapsed().as_secs()
@@ -92,6 +104,7 @@ impl AppState {
     /// Unmount all volumes and lock all vaults during shutdown.
     pub fn shutdown_cleanup(&self) {
         let _admin = self.admin_lock.lock().unwrap_or_else(|e| e.into_inner());
+        crate::sync_manager::stop_workers(self);
         let entries = self
             .mounts
             .lock()

@@ -61,6 +61,7 @@ impl Daemon {
         let lock = acquire_instance_lock(&state)?;
         let listener = IpcListener::bind(endpoint)?;
         let shutdown_rx = state.shutdown_receiver();
+        crate::sync_manager::start_workers(&state);
         Ok(Self {
             state,
             listener,
