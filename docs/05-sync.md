@@ -291,3 +291,61 @@ url = "http://localhost:5244"
 - WebDAV 后端对 `wiremock`/`httpmock` 模拟服务器测试请求格式、XML 解析、错误重试。
 - OpenList 后端对录制响应测试分页列举、下载签名 URL、上传 header 编码。
 - 断点/崩溃模拟：执行到某步骤中断后重跑结果收敛；半写远端文件保护规则生效。
+
+
+## 12. M5 实现说明
+
+### 12.1 `crates/filebox-sync` 模块
+
+```text
+crates/filebox-sync/
+├── Cargo.toml             # reqwest(rustls-tls+stream)、rusqlite(bundled)、quick-xml、async-trait、tokio-util 等
+├── src/
+│   ├── lib.rs
+│   ├── error.rs           # SyncError：Auth/NotFound/Conflict/Retryable/Protocol/Config/InvalidPath/Io/Http/Database
+│   ├── backend/
+│   │   ├── mod.rs         # RemoteBackend trait、RemoteEntry、EntryKind、Capabilities
+│   │   ├── webdav.rs      # WebDAV：PROPFIND/GET/PUT/MOVE/MKCOL/DELETE + XML 解析
+│   │   ├── openlist.rs    # OpenList REST：list/get/put/mkdir/remove/move/rename + 下载
+│   │   └── memory.rs      # 内存后端与测试辅助
+│   ├── exclude.rs         # 内置排除（.filebox/、*.filebox-part/tmp、Thumbs.db、.DS_Store、desktop.ini、~$*）+ glob
+│   ├── scanner_local.rs   # 本地密文树扫描、流式 SHA-256 指纹
+│   ├── diff.rs            # 三向比对与决策表、目录计划、冲突命名、半写保护
+│   ├── conflict.rs        # 冲突副本命名（<stem>.conflict-<label>-<YYYYMMDD-HHMMSS>[-n][.ext]）
+│   ├── state.rs           # SQLite 状态库（meta/base/pending_ops/conflicts，WAL）
+│   ├── transfer.rs        # 临时文件名（.filebox-tmp）、原子替换、重试与时间格式化
+│   ├── scheduler.rs       # Backoff 指数退避辅助
+│   └── engine.rs          # 扫描→规划→执行→提交基线；阶段/冲突事件回调
+└── tests/
+    ├── engine_memory.rs   # 内存后端集成测试（初始同步、双向变更、冲突、半写保护、删除、忽略内部文件）
+    └── backends_http.rs   # axum 模拟 WebDAV/OpenList 服务端 CRUD 与认证测试
+```
+
+### 12.2 后端与传输要点
+
+- **WebDAV**：仅 `https://` 或回环地址/显式 `allow_insecure_http` 的 `http://`；`PROPFIND Depth: 1` 递归列举，`Depth: 0` stat；解析任意前缀命名空间的 `multistatus`（href/collection/getcontentlength/getlastmodified/getetag）。路径段通过 `url::Url::path_segments_mut` 编码并拒绝 `..`；href 解码后剥离 base + remote root。上传先 `PUT` 到同目录短临时名 `.fb-<hex>.filebox-part` 再 `MOVE`（`Destination` + `Overwrite: T`），完成后 `stat` 回读真实 etag/mtime；`MKCOL` 从 base 起逐级创建 root 与子目录（405 视为已存在）。错误映射 401/403→Auth、404→NotFound、408/409/412/423/425/429/5xx→Retryable。
+- **OpenList**：`Authorization: <token>`；递归 `POST /api/fs/list` 分页（`per_page=200`）；`/api/fs/get` 获取 `raw_url`/`sign` 下载；上传 `PUT /api/fs/put`（`File-Path` 百分号编码完整路径、流式请求体、Content-Length）；`mkdir`/`remove`/`move`/`rename` 分别对应 `/api/fs/*`。响应 `code` 401/403→Auth、404 或消息含 not found/not exist/不存在→NotFound、5xx/消息 timeout→Retryable；`hashinfo` 可解析 md5 作为 `md5:<hex>` 指纹，否则回退 size+mtime。
+- 流式传输：下载流式写入临时文件并校验 Content-Length；上传使用 `ReaderStream` + `Content-Length`。所有操作不接触密钥/明文。
+
+### 12.3 状态库与引擎
+
+- 状态库路径 `<home>/data/sync/<vault_id>/<target_id>.db`，`PRAGMA journal_mode=WAL`、`busy_timeout=5s`；表结构按 §5 实现（`meta` 存 schema_version/vault_id/remote_id/remote_root/last_sync_at）。
+- 本地扫描：按 `/` 归一化相对路径，跳过符号链接，流式 SHA-256 密文内容；排除 `.filebox/` 整目录、`*.filebox-part`/`*.filebox-tmp`、系统垃圾文件与用户 glob（`*`、`?`、`**/`）。
+- 决策表：覆盖初始上传/下载、单边修改、双方修改（内容相同更新基线，否则冲突副本）、单边删除、修改 vs 删除（本地保留并重传 / 远端保留并恢复本地，均记录冲突）、目录创建/删除（目录操作按深度排序，删除先文件后目录）、文件/目录类型冲突（本轮记为错误，不覆盖数据）。远端半写保护：本地未变、远端大小小于基线大小 → 用本地重新上传修复；若远端提供可比较 sha256 指纹且与本地一致 → 只刷新基线。
+- 冲突副本：`<dir>/<stem>.conflict-<sanitized_target>-<YYYYMMDD-HHMMSS>[-n][.ext]`（总字节上限 160），下载远端版本到副本并上传副本到远端，再上传本地版本覆盖远端原路径，使两侧都保留两份密文；`conflicts` 表记录 `local_kept`，并发出 `event.conflict`。
+- 执行顺序：MkDirLocal/MkDirRemote（深度升序）→ 传输/冲突（按路径）→ 删除（深度降序）。每个操作写入 `pending_ops`（planned→running→done/failed，失败累计 attempts 并保存 last_error）；单操作失败计入 `errors` 并继续，认证失败提前结束本轮；未完成路径下轮按实际状态重新比对收敛。下载写同目录 `.filebox-tmp` 临时文件（含大小校验与哈希计算）后原子替换；永久文件不经过临时名。
+- `SyncSummary` 字段：`uploaded/downloaded/deleted/conflicts/errors/scanned_local/scanned_remote/started_at/finished_at`；引擎通过 `SyncObserver` 发出阶段（scanning_local/scanning_remote/planning/executing）与冲突事件。
+
+### 12.4 Daemon 集成（`sync_manager.rs`）
+
+- 目标注册表 `<home>/config/sync_targets.json`；凭据当前实现写入 `<home>/data/credentials.json`（原子写，Unix 0600；**系统 keyring 接入留待 M6 安全加固**，接口层已隔离在 `CredentialsFile`）。RPC 结果仅返回 `has_secret` 与非敏感 `config`（url/username 等），永不回传密码/token。
+- RPC：`sync.targets.list`（按 `vault_id` 过滤，返回记录+运行状态）、`sync.target.add/update/remove`、`sync.target.test`（实时 ping 返回 `{ok,latency_ms,message?}`）、`sync.run`（排队/运行中合并）、`sync.pause`/`sync.resume`、`sync.status`、`sync.conflicts.list`（读状态库，Unix 时间转 RFC3339）。HTTP API（`filebox-web`）对应 `/api/sync/targets...` 路由。
+- 每个目标一个后台 worker（`Weak<AppState>`，随 daemon 启动）：手动 Run 立即执行；定时按 `interval_secs`（0 关闭）；挂载 VFS 的 `VfsEventSink` 将本地路径变更防抖 3 秒后触发；`auto_sync=false`/`paused=true` 时不自动触发（手动 Run 仍可执行）；Resume 立即触发一次；运行期间新触发在轮次结束后合并为一次重跑。状态机 `idle/queued/running/error` + `phase/progress/result/error/paused`，阶段与完成/失败发布 `event.sync`，冲突发布 `event.conflict`；错误日志仅记录目标 id/路径/错误文本，不记录凭据。
+- 删除保险箱前若仍有同步目标会被拒绝（`VAULT_HAS_SYNC_TARGETS`）；删除目标可选择同时删除状态库（含 -wal/-shm）。
+- 当前限制：启动后首次定时同步按 `interval_secs` 计时（不额外立即全量同步；GUI 保存时默认“保存后立即同步”）；远端残留的过期 `.filebox-part` 会扫描时忽略但尚未自动清理超过 24h 的旧临时文件。
+
+### 12.5 前端 Sync Tab
+
+- `stores/sync.ts` 缓存各 vault 的同步目标/状态/冲突；`SyncTab` 展示目标卡片（后端/Mode 徽标、状态、上次同步、最近结果统计、运行进度条与当前路径、错误）、操作（立即同步、暂停/恢复、测试连接、编辑、删除确认、冲突列表）。
+- 添加/编辑向导：名称、后端（WebDAV/OpenList）、远端 URL、远端根目录、WebDAV 用户名、密码或 OpenList Token（编辑留空保持原凭据）、自动同步开关、启用开关、间隔秒数、排除规则、保存后立即同步。
+- `bootstrap` 监听 `event.sync`（失败 toast + 刷新）与 `event.conflict`（警告 toast + 刷新）；`SyncTab` 以 1.5s 间隔刷新状态以显示进度/结果。

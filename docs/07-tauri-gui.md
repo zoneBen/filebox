@@ -257,3 +257,11 @@ interface Transport {
 - `fileboxctl web-token`：输出当前 token（文件不存在或为空时提示 daemon 是否已启动）。
 - 本地冒烟验证（Windows debug 构建）：启动 `fileboxd --home <tmp> --socket <pipe>` 后，`web-url` 输出含 43 字符 token 的地址；`GET /` 返回 200 且嵌入最新前端并带 CSP；未登录 `GET /api/vaults` 返回 401；`POST /api/auth/login` 200 后带会话 Cookie 访问 `/api/vaults` 返回 `{"ok":true,"data":[]}`；`fileboxctl daemon stop` 优雅关闭。
 - 仍需在 Linux 安装包环境（systemd `filebox` 用户 + 浏览器）进行人工走查，确认 `/opt/apps/filebox/` 权限、挂载点目录与 systemd 自动启动协同。
+
+## 10. 同步 Tab 实现说明（M5）
+
+- `stores/sync.ts`：按 vault 缓存目标/状态与冲突；提供 add/update/remove/test/run/pause/resume/loadConflicts，并监听 `event.sync` / `event.conflict` 自动刷新与 toast。
+- `routes/tabs/SyncTab.tsx`：目标卡片展示后端、状态徽标、远端地址/根目录、上次同步时间、结果摘要（上传/下载/删除/冲突/错误）、运行中阶段与进度条；支持测试连接、立即同步、暂停/恢复、编辑、删除确认（可选删状态库）、冲突列表展开。
+- 添加/编辑向导：WebDAV/OpenList 切换、URL、根路径、用户名、密码/Token（编辑留空保持原凭据）、启用/自动同步/间隔/排除规则/保存后立即同步。
+- HTTP 映射：`sync.targets.list/add/update/remove/test/run/pause/resume/status/conflicts.list` 对应 `/api/sync/targets*`（PATCH 请求体为 patch 对象）。
+- 测试：`SyncTab.test.tsx` 覆盖添加目标并触发首次同步、测试连接、暂停、立即同步与冲突列表；`http.test.ts` 覆盖同步路由映射；前端共 7 个测试文件、19 个用例通过。

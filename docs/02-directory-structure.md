@@ -173,23 +173,27 @@ crates/filebox-mount-win/src/
 ## 7. crates/filebox-sync
 
 ```text
-crates/filebox-sync/src/
-├── lib.rs
-├── engine.rs              # 同步引擎：扫描→diff→计划→执行→提交
-├── scanner_local.rs       # 本地密文目录扫描（排除规则）
-├── scanner_remote.rs      # 远端目录递归列举
-├── diff.rs                # 三向比对（local / remote / base）与决策
-├── conflict.rs            # 冲突副本命名与处理
-├── exclude.rs             # 排除规则（路径前缀/文件名/大小）
-├── transfer.rs            # 流式上传/下载、临时文件+原子重命名、重试
-├── state.rs               # SQLite sync 状态库（schema/迁移/查询）
-├── scheduler.rs           # 定时/事件触发/退避/并发控制
-├── backend/
-│   ├── mod.rs             # RemoteBackend trait、RemoteEntry、Capabilities
-│   ├── webdav.rs          # WebDAV 客户端（PROPFIND/GET/PUT/MKCOL/DELETE/MOVE）
-│   ├── openlist.rs        # OpenList REST API 客户端
-│   └── memory.rs          # 测试用内存后端（testkit 也可复用）
-└── error.rs
+crates/filebox-sync/
+├── Cargo.toml
+├── src/
+│   ├── lib.rs
+│   ├── engine.rs          # 同步引擎：扫描→diff→计划→执行→提交基线；阶段/冲突事件回调
+│   ├── scanner_local.rs   # 本地密文目录扫描（排除规则 + 流式 SHA-256）
+│   ├── diff.rs            # 三向比对（local / remote / base）与决策、目录排序、半写保护
+│   ├── conflict.rs        # 冲突副本命名（含唯一序号与文件名长度限制）
+│   ├── exclude.rs         # 排除规则（内置 + glob：*、?、**/）
+│   ├── transfer.rs        # 远程临时路径、本地临时文件+原子替换、重试与时间工具
+│   ├── state.rs           # SQLite sync 状态库（meta/base/pending_ops/conflicts，WAL）
+│   ├── scheduler.rs       # Backoff 指数退避辅助（目标调度由 daemon sync_manager 实现）
+│   ├── backend/
+│   │   ├── mod.rs         # RemoteBackend trait、RemoteEntry、Capabilities
+│   │   ├── webdav.rs      # WebDAV 客户端（PROPFIND/GET/PUT/MOVE/MKCOL/DELETE，XML 解析）
+│   │   ├── openlist.rs    # OpenList REST API 客户端（/api/fs/* + raw_url 下载）
+│   │   └── memory.rs      # 内存后端（测试与本地模拟）
+│   └── error.rs           # SyncError（Auth/NotFound/Conflict/Retryable/...）
+└── tests/
+    ├── engine_memory.rs   # 内存后端引擎集成测试
+    └── backends_http.rs   # axum 模拟 WebDAV/OpenList 测试
 ```
 
 ## 7.5 crates/filebox-web
