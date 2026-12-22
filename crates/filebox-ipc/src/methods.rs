@@ -11,6 +11,7 @@ pub const SYSTEM_APP_INFO: &str = "system.app_info";
 
 pub const VAULT_LIST: &str = "vault.list";
 pub const VAULT_CREATE: &str = "vault.create";
+pub const VAULT_REGISTER: &str = "vault.register";
 pub const VAULT_IMPORT: &str = "vault.import";
 pub const VAULT_UNLOCK: &str = "vault.unlock";
 pub const VAULT_LOCK: &str = "vault.lock";
@@ -112,6 +113,13 @@ pub struct VaultCreateParams {
     pub password: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kdf: Option<KdfParams>,
+}
+
+/// `vault.register` params (register an existing encrypted directory).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultRegisterParams {
+    pub name: String,
+    pub storage_path: String,
 }
 
 /// `vault.import` params.

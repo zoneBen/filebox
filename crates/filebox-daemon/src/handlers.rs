@@ -58,6 +58,7 @@ fn handle_method(
         SYSTEM_APP_INFO => handle_app_info(state),
         VAULT_LIST => handle_vault_list(state),
         VAULT_CREATE => handle_vault_create(state, parse_params(params)?),
+        VAULT_REGISTER => handle_vault_register(state, parse_params(params)?),
         VAULT_IMPORT => handle_vault_import(state, parse_params(params)?),
         VAULT_UNLOCK => handle_vault_unlock(state, parse_params(params)?),
         VAULT_LOCK => handle_vault_lock(state, parse_params(params)?),
@@ -229,6 +230,58 @@ fn handle_vault_create(
     };
     let session = VaultManager::create(&storage, &params.password, options)?;
     let summary = register_created_vault(state, session, params.name, storage)?;
+    to_json(&summary)
+}
+
+fn handle_vault_register(
+    state: &Arc<AppState>,
+    params: VaultRegisterParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage = absolute_path(&params.storage_path)?;
+    let config = filebox_core::vault::VaultConfig::load(&storage)?;
+    let vault_id = config.vault_id.to_string();
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(existing) = vaults.record(&vault_id) {
+        let summary = VaultSummary {
+            id: existing.id.clone(),
+            name: existing.name.clone(),
+            storage_path: existing.storage_path.clone(),
+            created_at: existing.created_at.clone(),
+            locked: true,
+            mounts: Vec::new(),
+        };
+        return to_json(&summary);
+    }
+    let record = VaultRecord {
+        id: vault_id.clone(),
+        name: if params.name.trim().is_empty() {
+            storage
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "Vault".to_string())
+        } else {
+            params.name
+        },
+        storage_path: storage.to_string_lossy().into_owned(),
+        created_at: config.created_at.clone(),
+        last_mounted_at: None,
+        remember_in_keyring: false,
+    };
+    vaults.records.push(record.clone());
+    if let Err(err) = vaults.save(&state.paths) {
+        vaults.records.retain(|r| r.id != vault_id);
+        return Err(err);
+    }
+    let summary = VaultSummary {
+        id: record.id,
+        name: record.name,
+        storage_path: record.storage_path,
+        created_at: record.created_at,
+        locked: true,
+        mounts: Vec::new(),
+    };
+    drop(vaults);
     to_json(&summary)
 }
 

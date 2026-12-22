@@ -240,6 +240,28 @@ async fn vault_lifecycle_events_errors_and_restart() {
     assert!(storage.join(".filebox").join("vault.json").exists());
     let list: Vec<VaultSummary> = restarted.client.call(VAULT_LIST).await.unwrap();
     assert!(list.is_empty());
+
+    // Re-register the existing encrypted directory (GUI onboarding "open existing vault").
+    let registered: VaultSummary = restarted
+        .client
+        .call_with_params(
+            VAULT_REGISTER,
+            &json!({"name": "Reopened", "storage_path": storage.to_string_lossy()}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(registered.id, summary.id);
+    assert_eq!(registered.name, "Reopened");
+    assert!(registered.locked);
+    let unlocked: VaultUnlockResult = restarted
+        .client
+        .call_with_params(
+            VAULT_UNLOCK,
+            &json!({"vault_id": summary.id, "password": "new-password"}),
+        )
+        .await
+        .unwrap();
+    assert!(unlocked.mountable);
     let _ = restarted.shutdown().await;
 }
 
