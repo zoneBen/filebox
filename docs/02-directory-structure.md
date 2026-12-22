@@ -1,0 +1,333 @@
+# 02 目录结构
+
+## 1. Workspace 总览
+
+```text
+filebox/
+├── Cargo.toml                     # [workspace] members / 统一依赖版本
+├── Cargo.lock
+├── rust-toolchain.toml            # stable, 指定 components (rustfmt, clippy)
+├── .cargo/config.toml             # 平台特定链接/构建参数（如有）
+├── docs/                          # 本设计文档
+├── scripts/
+│   ├── dev-mount-linux.sh         # WSL/Linux 开发挂载脚本
+│   ├── setup-dokan.ps1            # Windows 安装 Dokan 驱动提示脚本
+│   ├── package-linux.sh           # 本地复现 Linux 打包（调用 packaging/linux/build-packages.sh）
+│   └── package-windows.ps1        # Windows NSIS 打包
+├── crates/
+│   ├── filebox-core/
+│   ├── filebox-mount/
+│   ├── filebox-mount-win/
+│   ├── filebox-mount-fuse/
+│   ├── filebox-sync/
+│   ├── filebox-ipc/
+│   ├── filebox-web/               # 内置 HTTP/WebSocket 服务 + 静态前端嵌入
+│   ├── filebox-daemon/
+│   ├── filebox-cli/
+│   └── filebox-testkit/
+├── apps/
+│   ├── web/                       # 共享 Web 前端（React + TS + Vite），构建产物供 filebox-web / Tauri 使用
+│   └── desktop/                   # Tauri 2 桌面外壳（Windows 发布包；加载 apps/web 产物）
+├── packaging/
+│   ├── nfpm/                      # nfpm 配置模板（deb / rpm）
+│   ├── systemd/fileboxd.service   # systemd 单元模板
+│   ├── linux/                     # install.sh / uninstall.sh / postinstall / preremove
+│   ├── docker/                    # 各目标 glibc 构建环境 Dockerfile
+│   └── windows/                   # NSIS/Tauri 安装配置与说明
+├── fixtures/                      # 测试用固定样本（vault、密文文件、WebDAV 响应）
+└── .github/workflows/
+    ├── ci.yml                     # push/PR：fmt、clippy、test、前端检查
+    └── release.yml                # push tag v* / workflow_dispatch：构建并发布各平台包
+```
+
+## 2. Cargo Workspace 配置
+
+根 `Cargo.toml`：
+
+```toml
+[workspace]
+resolver = "2"
+members = [
+  "crates/filebox-core",
+  "crates/filebox-mount",
+  "crates/filebox-sync",
+  "crates/filebox-ipc",
+  "crates/filebox-web",
+  "crates/filebox-daemon",
+  "crates/filebox-cli",
+  "crates/filebox-testkit",
+]
+# 平台专属 crate 用 target 条件引入 workspace：
+# filebox-mount-win 仅在 windows 编译，filebox-mount-fuse 仅在 unix 编译
+# （仍作为 workspace member，但由各自 crate 的 target 门控依赖）
+```
+
+推荐共享依赖（workspace.dependencies 统一版本）：
+
+| 用途 | crate |
+|------|-------|
+| 异步运行时 | `tokio`（rt-multi-thread, fs, net, sync, time, io-util） |
+| 密码学 | `argon2`、`aes-gcm`、`aes-siv`、`hkdf`、`sha2`、`hmac`、`rand`、`zeroize`、`secrecy` |
+| 编码 | `base64`、`serde` / `serde_json`、`uuid`、`hex` |
+| 时间 | `time` 或 `chrono` |
+| 错误 | `thiserror`（库）/ `anyhow`（二进制边界） |
+| 日志 | `tracing`、`tracing-subscriber`、`tracing-appender` |
+| 目录 | `directories` |
+| 同步数据库 | `rusqlite`（bundled） |
+| HTTP/WebDAV | `reqwest`（rustls-tls, stream）、`quick-xml`（WebDAV XML） |
+| FUSE | `fuser`（Linux target） |
+| Dokan | `dokan`（windows target，Dokan2 API） |
+| 挂载公共 | `libc`（unix）、`windows-sys`（windows） |
+| GUI | Tauri 2 + 前端 React/TypeScript/Vite |
+| 测试 | `tempfile`、`proptest`、`wiremock` 或 `httpmock`、`insta`（快照） |
+
+## 3. crates/filebox-core
+
+核心库，**不依赖 UI、不依赖 tokio 网络、不依赖平台挂载**。提供同步/异步均可调用的阻塞 IO 核心（由上层用 `spawn_blocking` 或线程池包装）。
+
+```text
+crates/filebox-core/src/
+├── lib.rs
+├── error.rs               # CoreError 枚举与 OS 错误映射
+├── constants.rs           # MAGIC、版本、默认 chunk 大小、最大文件名长度
+├── crypto/
+│   ├── mod.rs
+│   ├── kdf.rs             # Argon2id 参数结构、派生 KEK
+│   ├── master_key.rs      # MasterKey、Subkeys、HKDF 派生、Zeroize
+│   ├── wrap.rs            # AES-256-GCM 包装/解封主密钥
+│   ├── aead.rs            # 内容 chunk 加解密（AES-256-GCM）
+│   ├── siv.rs             # 文件名加解密（AES-256-SIV）
+│   ├── mac.rs             # HMAC-SHA256 截断 MAC（header / dir meta）
+│   └── key_export.rs      # 恢复密钥文件序列化/反序列化/校验
+├── format/
+│   ├── mod.rs
+│   ├── header.rs          # 文件头编码/解析/校验、明文大小计算
+│   ├── chunk.rs           # chunk 密文布局、nonce/AAD 构造
+│   ├── name.rs            # 加密文件名编码、base64url、长度校验
+│   └── dir_meta.rs        # .filebox-dir 编解码/校验
+├── vault/
+│   ├── mod.rs
+│   ├── config.rs          # vault.json schema、读写、版本迁移
+│   ├── session.rs         # VaultSession：已解锁保险箱（密钥 + 根路径）
+│   └── manager.rs         # 创建/解锁/改密/导入导出密钥
+├── repo/
+│   ├── mod.rs
+│   ├── path.rs            # 明文相对路径 ↔ 密文相对路径解析/规范化
+│   ├── tree.rs            # lookup/readdir/stat/mkdir/create/rename/delete
+│   ├── file.rs            # 随机访问文件读写器（按 chunk 解密/加密/截断）
+│   ├── dir_io.rs          # 目录元数据读写与缓存
+│   └── temp.rs            # 临时文件命名与原子替换辅助
+└── config/
+    ├── mod.rs
+    └── app_paths.rs       # 应用配置/数据/日志/缓存目录解析
+```
+
+依赖方向：`format` 依赖 `crypto`；`vault` 依赖 `crypto`+`format`；`repo` 依赖前两者。全部单向无环。
+
+## 4. crates/filebox-mount
+
+平台无关的 VFS 操作层，供两个挂载适配 crate 共用。
+
+```text
+crates/filebox-mount/src/
+├── lib.rs
+├── id.rs                  # Inode 号分配表（u64 ↔ 明文路径/句柄）
+├── attrs.rs               # FileAttr 结构（ino、大小、时间、类型、权限）
+├── handle.rs              # OpenHandle 表、读写句柄、flush/fsync/释放
+├── ops.rs                 # VfsOps 门面：lookup/getattr/readdir/open/read/write/
+│                          #   create/unlink/mkdir/rmdir/rename/truncate/setattr/
+│                          #   statfs/flush/release
+├── cache.rs               # 属性缓存（TTL）与目录项缓存
+├── locking.rs             # 路径锁/句柄锁（parking_lot 或 tokio 同步封装）
+└── events.rs              # 变更事件回调 trait（通知 daemon 同步调度）
+```
+
+`VfsOps` 为同步接口（驱动回调通常在工作线程中），内部调用 `filebox-core::repo`。
+
+## 5. crates/filebox-mount-fuse（unix）
+
+```text
+crates/filebox-mount-fuse/src/
+├── lib.rs
+├── fs.rs                  # impl fuser::Filesystem，转发到 VfsOps
+├── mount.rs               # 挂载/自动卸载/信号处理、MountHandle
+└── errno.rs               # CoreError → libc errno 映射
+```
+
+## 6. crates/filebox-mount-win（windows）
+
+```text
+crates/filebox-mount-win/src/
+├── lib.rs
+├── fs.rs                  # Dokan2 FileSystemHandler 实现（Create/Read/Write/
+│                          #   GetFileInfo/FindFiles/Delete/Move/SetFileInfo 等）
+├── mount.rs               # Dokan 初始化、盘符/挂载点管理、卸载
+└── winerr.rs              # CoreError → NTSTATUS / Win32 错误码映射
+```
+
+## 7. crates/filebox-sync
+
+```text
+crates/filebox-sync/src/
+├── lib.rs
+├── engine.rs              # 同步引擎：扫描→diff→计划→执行→提交
+├── scanner_local.rs       # 本地密文目录扫描（排除规则）
+├── scanner_remote.rs      # 远端目录递归列举
+├── diff.rs                # 三向比对（local / remote / base）与决策
+├── conflict.rs            # 冲突副本命名与处理
+├── exclude.rs             # 排除规则（路径前缀/文件名/大小）
+├── transfer.rs            # 流式上传/下载、临时文件+原子重命名、重试
+├── state.rs               # SQLite sync 状态库（schema/迁移/查询）
+├── scheduler.rs           # 定时/事件触发/退避/并发控制
+├── backend/
+│   ├── mod.rs             # RemoteBackend trait、RemoteEntry、Capabilities
+│   ├── webdav.rs          # WebDAV 客户端（PROPFIND/GET/PUT/MKCOL/DELETE/MOVE）
+│   ├── openlist.rs        # OpenList REST API 客户端
+│   └── memory.rs          # 测试用内存后端（testkit 也可复用）
+└── error.rs
+```
+
+## 7.5 crates/filebox-web
+
+```text
+crates/filebox-web/src/
+├── lib.rs
+├── server.rs              # axum 服务启动（绑定 127.0.0.1:port）
+├── auth.rs                # token 校验、会话 Cookie、登录限速
+├── routes/
+│   ├── mod.rs
+│   ├── vaults.rs          # 对应 daemon vault.* 能力
+│   ├── mounts.rs
+│   ├── sync.rs
+│   ├── keys.rs
+│   └── system.rs
+├── events.rs              # WebSocket（或 SSE）事件推送，映射 DaemonEvent
+├── assets.rs              # rust-embed 嵌入 apps/web 构建产物
+└── error.rs               # HTTP 状态码与错误 JSON
+```
+
+- 与 daemon 共享 `AppState`/事件总线（在进程内直接调用，不绕回 IPC）。
+- 仅监听回环地址；默认端口 `24119`（配置 `web.port`，0 表示随机并写入运行状态文件）。
+- 详见 07 文档的认证与安全设计。
+
+## 8. crates/filebox-ipc
+
+```text
+crates/filebox-ipc/src/
+├── lib.rs
+├── protocol.rs            # JSON-RPC 2.0 消息结构、请求/响应/通知
+├── methods.rs             # 方法名常量 + 参数/结果强类型定义（serde）
+├── events.rs              # 事件载荷类型（mount/sync/error/...）
+├── codec.rs               # 行分隔 JSON 编解码、大小上限
+├── transport/
+│   ├── mod.rs             # Listener / Connection 抽象
+│   ├── uds.rs             # Unix Domain Socket
+│   └── pipe.rs            # Windows Named Pipe（tokio named pipe）
+└── client.rs              # 供 CLI/Tauri 使用的类型化客户端
+```
+
+## 9. crates/filebox-daemon
+
+```text
+crates/filebox-daemon/src/
+├── main.rs                # clap 参数解析、日志初始化、启动运行时
+├── lib.rs
+├── daemon.rs              # 主循环、命令分发、事件广播
+├── state.rs               # AppState：配置、vaults、mounts、sync jobs
+├── vault_registry.rs      # 已注册保险箱与解锁会话管理
+├── mount_manager.rs       # 调用平台挂载 crate、记录挂载状态
+├── sync_manager.rs        # 每个 (vault, remote) 的同步任务
+├── handlers/              # RPC 方法实现（vault/mount/sync/key/system）
+├── events.rs              # 事件订阅与广播
+└── shutdown.rs            # 优雅退出：flush 句柄 → 卸载 → 停止同步 → 关库
+```
+
+## 10. crates/filebox-cli
+
+```text
+crates/filebox-cli/src/
+├── main.rs                # clap derive 子命令
+├── commands/
+│   ├── vault.rs           # init / unlock / list / remove
+│   ├── mount.rs           # mount / unmount / status
+│   ├── sync.rs            # add-remote / sync / status / logs
+│   ├── key.rs             # export-key / import-key / change-password
+│   └── daemon.rs          # start / stop / ping / doctor
+└── client.rs              # 自动发现 socket/pipe、连接 daemon；启动/拉起提示
+```
+
+二进制名：`fileboxctl`（与 `fileboxd` 区分）。
+
+## 11. crates/filebox-testkit
+
+仅供测试与开发使用：
+
+```text
+crates/filebox-testkit/src/
+├── lib.rs
+├── vault_fixture.rs       # 快速创建临时保险箱（已知密码/主密钥）
+├── temp_dir.rs            # 临时目录/文件树辅助
+└── mock_remote.rs         # 可注入故障的 RemoteBackend 测试实现
+```
+
+## 11.5 apps/web（共享 Web 前端）
+
+```text
+apps/web/
+├── package.json
+├── vite.config.ts
+├── tsconfig.json
+├── index.html
+├── src/
+│   ├── main.tsx
+│   ├── App.tsx
+│   ├── routes/                    # 页面：Onboarding/Vaults/VaultDetail/Sync/Keys/Settings
+│   ├── components/                # 设计系统组件（按钮/对话框/状态徽标/进度条）
+│   ├── stores/                    # Zustand 状态（连接状态、vault 列表、事件流）
+│   ├── api/
+│   │   ├── http.ts                # HTTP/WS 客户端（浏览器模式）
+│   │   ├── ipc.ts                 # Tauri invoke 封装（桌面外壳模式）
+│   │   └── transport.ts           # 根据运行环境选择 HTTP 或 Tauri IPC
+│   ├── hooks/
+│   ├── i18n/                      # zh-CN / en-US 文案
+│   └── styles/                    # design tokens、全局样式
+└── dist/                          # 构建产物（由 filebox-web 嵌入；不提交仓库）
+```
+
+- 同一套前端同时支持两种宿主：
+  - **浏览器模式（Linux/无界面部署）**：通过 `fileboxd` 内置 Web 服务（`/api/*` + WebSocket `/api/events`）工作，token 登录换取 HttpOnly 会话 Cookie。
+  - **Tauri 模式（Windows 桌面）**：通过 Tauri `invoke` 与事件工作，底层仍转发到 daemon IPC。
+- 前端不持有密钥/密码（除表单瞬时输入），不将敏感数据写入 localStorage。
+- 构建：`pnpm build` 输出静态资源；CI 中在构建 `fileboxd` 前生成（`filebox-web` 通过 `include_dir`/`rust-embed` 嵌入 `apps/web/dist`，路径可用构建环境变量覆盖）。
+
+## 12. apps/desktop（Tauri 2 桌面外壳，仅 Windows 发布）
+
+```text
+apps/desktop/
+├── package.json                   # 复用 apps/web（workspace 依赖或构建产物复制）
+├── tauri.conf.json                # frontendDist 指向 apps/web/dist；NSIS 打包配置
+├── capabilities/                  # Tauri 权限声明
+├── icons/
+└── src-tauri/
+    ├── Cargo.toml
+    └── src/
+        ├── main.rs
+        ├── lib.rs                 # 初始化、托盘、单实例、事件桥接
+        ├── daemon_proc.rs         # 拉起/探测 daemon 子进程
+        └── commands.rs            # #[tauri::command] → 转发 daemon RPC
+```
+
+说明：
+
+- Tauri Rust 层**不直接操作 core 加密逻辑**，只做 daemon IPC 代理与事件转发，降低耦合。
+- 前端只通过 `invoke` 与事件通信；不在 WebView 中持有任何密钥。
+- `src-tauri` 不加入根 workspace，单独 Cargo 工程（Tauri 惯例），内部依赖 path 引用 `crates/filebox-ipc`。
+- 仅 Windows 发布包构建 Tauri（Tauri 2 在 Ubuntu 18.04 / CentOS 7 上的 WebKitGTK 与 glibc 兼容性无法保证）；Linux 包使用 CLI + 浏览器 Web UI。
+
+## 13. 文件规模与代码风格约束
+
+- 单文件目标 200–400 行，不超过 800 行；超限即拆分模块。
+- 函数聚焦、短小（< 50 行）；错误显式传播，不 `unwrap()` 处理外部输入。
+- 配置/常量集中：魔数、版本、默认参数放 `constants.rs` / `config`。
+- 公共 API 带文档注释；密码学相关函数必须注明参数来源与安全假设。
+- 禁止在日志中输出密钥、密码、明文敏感路径内容（调试级别也避免输出完整路径）。

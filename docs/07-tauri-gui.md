@@ -1,0 +1,199 @@
+# 07 Web 界面与 Tauri 桌面外壳
+
+## 1. 定位与发布形态
+
+- **Linux（deb / rpm / tar.gz）**：不包含桌面 GUI。用户通过 **`fileboxctl` CLI + 浏览器访问 daemon 内置 Web UI** 操作。Web UI 由 `fileboxd` 内的 `filebox-web` 服务提供，静态前端资源编译进二进制。
+- **Windows（exe，x86_64）**：安装包含 **Tauri 2 桌面外壳**（系统托盘、原生窗口、单实例、开机自启）+ `fileboxd` + `fileboxctl`。Tauri 窗口加载与 Linux 相同的 `apps/web` 前端产物，后端通过本地 IPC 访问 daemon。
+- 同一套前端（`apps/web`）通过抽象传输层支持两种宿主：
+  - 浏览器宿主：HTTP API + WebSocket 事件（默认，Linux/任意平台）。
+  - Tauri 宿主：Tauri `invoke` + Tauri 事件（Windows 桌面外壳）。
+- 两种宿主的能力、页面与交互完全一致；UI 文案与错误映射共用。
+
+## 2. 技术栈与设计方向
+
+- **技术栈**：React 18 + TypeScript + Vite；状态管理 Zustand；API 访问使用类型化客户端 + 轻量请求缓存；表单 React Hook Form + zod；样式自定义 CSS Design Tokens + 手写组件，不套用默认模板库外观。
+- **视觉方向**：现代、克制的安全工具感（Light/Dark 双主题，跟随系统 + 手动切换）：
+  - 中性暖灰底色 + 语义色：成功（解锁/已挂载）、信息蓝（同步中）、琥珀（冲突/警告）、红（错误）；主色用于主操作与焦点态。
+  - 字体配对：中文无衬线正文 + 标题层级对比 + 等宽字体用于路径/指纹/状态数据。
+  - 布局：窄左侧导航 + 主内容区；分区标题、留白节奏、状态徽标、主次按钮层级；挂载/同步使用真实进度反馈。
+  - 动效仅 `transform/opacity`（150–250ms），尊重 `prefers-reduced-motion`。
+- **国际化**：zh-CN（默认）/ en-US；文案集中 `apps/web/src/i18n/`。
+- **可访问性**：键盘可操作、焦点陷阱与归还、语义化 HTML/ARIA、文本对比度 ≥ WCAG AA、状态不仅依赖颜色。
+
+## 3. 浏览器 Web 服务设计（`filebox-web`）
+
+### 3.1 监听与访问入口
+
+- 仅监听回环地址 `127.0.0.1`（配置 `web.bind` 默认 `127.0.0.1`；非回环地址 v1 拒绝启动并报错，防止明文 HTTP 暴露）。
+- 端口：默认 `24119`（`web.port`）；若为 0 则由系统分配并写入 `/opt/apps/filebox/run/web.port`。
+- 启动后浏览器访问 `http://127.0.0.1:24119/`，进入 token 登录页。
+- 获取 token/登录 URL：
+  - `fileboxctl web-url`（有权限访问 daemon/config 的用户）输出 `http://127.0.0.1:24119/?token=<token>`；
+  - 或安装脚本/管理员 `fileboxctl web-token` 显示 token；
+  - 亦可在登录页粘贴 token。
+- token：首次启动生成 32 字节 CSPRNG 随机值（base64url），保存 `config/web.token`（权限 0600，属主 `filebox`）；可在设置/CLI 中重置（重置后所有会话失效）。
+
+### 3.2 认证与会话
+
+1. 浏览器使用 URL 中的 `token`（或登录页输入）提交 `POST /api/auth/login`。
+2. 服务端常量时间比较 token；成功后签发随机会话 ID，`Set-Cookie: filebox_session=<id>; HttpOnly; SameSite=Strict; Path=/`（HTTP 回环不设 Secure）。
+3. 会话保存在内存（TTL 默认 12 小时，滑动续期，daemon 重启后全部失效）；登出删除会话。
+4. 后续 API 请求校验 Cookie；WebSocket `/api/events?token=` 或 Cookie 校验后升级。
+5. 防暴力破解：登录失败按来源（本机基本无意义但仍）限速（连续失败 5 次后退避 1s→2s…，最多 60s），锁定 5 分钟；记录警告日志（不记录 token 明文）。
+6. CSRF：Cookie 使用 `SameSite=Strict`；所有修改类 API 仅接受 `Content-Type: application/json` 并要求自定义头 `X-FileBox-Request: 1`（防止简单跨站表单）。CSP 限制脚本来源为 `'self'`。
+
+### 3.3 HTTP API 与事件
+
+API 是 `filebox-daemon` 能力的 HTTP 映射（与 IPC 方法语义一一对应，复用同一 handler 层）：
+
+- 基础路径 `/api/`，JSON 请求/响应；错误结构统一：
+  ```json
+  { "ok": false, "error": { "kind": "INVALID_PASSWORD", "message": "密码错误", "request_id": "..." } }
+  ```
+  成功：`{ "ok": true, "data": ... }`。
+- 主要端点（与 06 文档 IPC 方法对应）：
+  - `POST /api/auth/login`、`POST /api/auth/logout`、`GET /api/system/ping`
+  - `GET/POST /api/vaults`、`POST /api/vaults/{id}/unlock|lock`、`DELETE /api/vaults/{id}`
+  - `POST /api/vaults/{id}/import`、`POST /api/vaults/{id}/key/export`
+  - `GET/POST /api/mounts`、`DELETE /api/mounts/{mount_id}`
+  - `GET/POST /api/sync/targets`、`PATCH/DELETE /api/sync/targets/{id}`、`POST /api/sync/targets/{id}/test|run|pause|resume`、`GET /api/sync/targets/{id}/conflicts`
+  - `GET/PATCH /api/config`
+- **事件流**：WebSocket `/api/events`（鉴权后）推送与 IPC 相同的事件结构（`vault`、`mount`、`sync`、`conflict`、`toast`）。推送进度节流；断线由前端自动重连并 refetch 关键状态。
+- 大载荷（密钥导出）不返回密钥内容：前端只传输出路径/口令；Linux 下若服务用户无法写入用户选择的路径，则导出到 `/opt/apps/filebox/data/exports/<name>.fbkey`（0600）并提示路径/权限，或通过 CLI `fileboxctl key export` 以有权限用户执行写文件。
+
+### 3.4 静态资源与安全头
+
+- 前端产物（`apps/web/dist`）通过 `rust-embed`/`include_dir` 编译进 `fileboxd`；`GET /` 返回 `index.html`，静态资源带内容哈希缓存头。
+- 响应头：
+  - `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws://127.0.0.1:*; frame-ancestors 'none'; base-uri 'self'; object-src 'none'`
+  - `X-Content-Type-Options: nosniff`、`X-Frame-Options: DENY`、`Referrer-Policy: no-referrer`。
+- 路由回退：非 `/api/*` 的 GET 静态路径回退到 `index.html`（SPA）。
+- 请求体上限（如 1 MiB，除导入密钥等小文件）；路径/参数在 daemon handler 内最终校验。
+
+## 4. 页面与流程（Web UI 与 Tauri 外壳共用）
+
+### 4.1 首次启动 / 空状态（Onboarding）
+
+- 三个主操作：
+  1. **创建新保险箱**：名称、存储目录（Linux 下提示需为 `filebox` 用户可读写路径，或由 CLI 指定）、密码 + 强度提示、确认密码、KDF 档位（标准/加强，高级可填 m/t/p）；成功后引导导出恢复密钥。
+  2. **打开已有保险箱**：填写/扫描密文库目录 → 输入密码解锁。
+  3. **导入恢复密钥**：选择 `.fbkey` 文件 → 输入恢复口令（若受保护）→ 指定存储目录（新建/已有）→ 设置新密码 → 解锁。
+- 浏览器模式下文件选择器受 Web 沙箱限制：Linux 上路径输入框为主（远程/本机路径文本，提示服务器视角路径），文件选择通过 `<input type=file>` 上传 `.fbkey` 内容用于导入（v1 简化：导入接口支持上传密钥内容，导出由 daemon 写文件并返回路径）。
+
+### 4.2 保险箱列表（Vaults）
+
+- 列表项：名称、密文库路径、状态徽标（已锁定 / 已解锁 / 已挂载 X: 或 /mnt/... / 同步中 / 有冲突）、最近活动时间。
+- 状态操作：已锁定 → [解锁]（对话框输入密码，可选“记住密码”仅在提供系统凭据库时可用）；已解锁未挂载 → [挂载]；已挂载 → [打开位置]（桌面外壳本地支持；Web UI 显示路径/复制）、[卸载]。
+- 更多菜单：详情、导出恢复密钥、修改密码、移除。
+- 顶部：搜索/筛选、[添加保险箱]。
+
+### 4.3 保险箱详情
+
+Tab：
+
+1. **概览**：状态、挂载点、存储路径、vault_id（可复制）、创建时间、密文库占用统计（扫描密文大小，仅按需触发）；快捷操作：挂载/卸载、立即同步。
+2. **挂载**：
+   - 挂载点：Windows 盘符下拉 + 目录；Linux 目录输入（挂载点需存在且 `filebox` 用户有权限，默认建议 `/mnt/filebox-<name>` 或用户主目录下目录，需在安装时提示权限）；
+   - 选项：只读、（Linux）允许其他用户访问、暴露 uid/gid 提示；
+   - 已挂载列表：mount_id、挂载点、只读、开始时间、[卸载]；
+   - 驱动诊断：Dokan 驱动未安装（Windows）显示安装引导；FUSE 不可用（Linux）显示 `fileboxctl doctor` 提示。
+3. **同步**：
+   - 目标列表（名称、类型、远端地址、状态、上次同步摘要：上传/下载/删除/冲突/错误数）；
+   - [添加同步目标] 向导：类型（WebDAV / OpenList）→ 名称与远端根路径 → 凭据（WebDAV URL/用户名/密码；OpenList URL/token）→ 高级（自动同步、间隔、排除规则）→ [测试连接] → [保存并首次同步]；
+   - 目标操作：[立即同步] [暂停/恢复] [编辑] [删除] [冲突列表]；
+   - 同步进度：阶段（扫描本地/扫描远端/规划/执行 x/y）、最近完成项（仅密文相对路径或哈希前缀，可在设置关闭）。
+4. **安全**：
+   - 修改密码（旧/新/确认；说明只重新包装主密钥）；
+   - 导出恢复密钥向导：风险说明 → 选择口令保护（推荐）或无口令（需风险确认）→ 输出路径（Web UI 默认导出到服务端受控目录或提示使用 CLI 导出到指定文件）→ 成功显示路径/checksum → 明确提示离线保存；
+   - 锁定保险箱（有挂载先提示卸载）。
+
+### 4.4 设置
+
+- 通用：语言、主题、日志级别、日志目录（Web UI 仅显示路径；Tauri 可打开目录）；
+- Web 服务：端口、重置 token/生成登录 URL、当前会话数（登录后可见；重置需确认）；
+- 挂载：属性缓存 TTL、默认只读、（Linux）默认 uid/gid；
+- 同步：默认间隔、并发数、排除规则、冲突策略说明（v1 保留两者）；
+- 后台服务（按权限）：daemon 状态/版本/PID、重启/退出 daemon（危险操作确认；Web UI 在 Linux 由 systemd 管理，提示 `systemctl restart fileboxd`）；
+- 关于：版本、许可、数据目录、检查更新（可选）。
+
+### 4.5 全局组件与状态
+
+- Toast/通知中心：挂载结果、同步完成摘要、冲突发现（跳转）、导出完成。
+- 危险操作确认对话框（删除目标、锁定并卸载、移除保险箱）。
+- 连接状态横幅：Web 模式 WebSocket 断开/重连；Tauri 模式 daemon 断开与重连；连接恢复后 refetch 状态。
+- 加载骨架、空状态、错误边界；表单校验错误就地显示。
+
+## 5. 前端目录与传输抽象
+
+```text
+apps/web/src/
+├── main.tsx
+├── App.tsx
+├── routes/
+│   ├── Onboarding.tsx
+│   ├── VaultList.tsx
+│   ├── VaultDetail.tsx          # Tab 容器
+│   │   ├── tabs/OverviewTab.tsx
+│   │   ├── tabs/MountTab.tsx
+│   │   ├── tabs/SyncTab.tsx
+│   │   └── tabs/SecurityTab.tsx
+│   ├── Login.tsx                # 浏览器模式 token 登录
+│   └── Settings.tsx
+├── components/
+│   ├── layout/                  # AppShell、Sidebar、ConnectionBanner、Toaster
+│   ├── ui/                      # Button/Input/Dialog/Badge/Progress/Switch/Tabs/Select
+│   ├── vault/                   # VaultCard、UnlockDialog、CreateVaultWizard、ExportKeyWizard
+│   ├── mount/                   # MountDialog、MountList
+│   └── sync/                    # SyncTargetWizard、SyncProgress、ConflictList
+├── stores/                      # connection/vaults/mounts/sync/ui
+├── api/
+│   ├── transport.ts             # 宿主检测（Tauri vs 浏览器）与统一 Client 接口
+│   ├── http.ts                  # fetch + WebSocket（浏览器模式）
+│   ├── ipc.ts                   # Tauri invoke/events（桌面模式）
+│   └── types.ts
+├── hooks/
+├── i18n/                        # zh-CN / en-US
+└── styles/                      # tokens.css / global.css / components.css
+```
+
+`Transport` 抽象：
+
+```ts
+interface Transport {
+  call<T>(method: string, params?: unknown): Promise<T>; // 映射到 IPC method 或 HTTP 端点
+  subscribe(handler: (event: DaemonEvent) => void): () => void;
+  kind: "http" | "tauri";
+}
+```
+
+- 浏览器模式 `call` 将方法名映射到 `/api/*` 路由（表驱动，集中在 `http.ts`）；错误统一转换为 `{ kind, message }`。
+- Tauri 模式直接 `invoke("rpc_call", { method, params })`。
+- 业务组件与 stores 只依赖 `Transport`，不感知宿主差异。
+
+## 6. Tauri 桌面外壳（仅 Windows 发布）
+
+### 6.1 职责
+
+- 启动/探测 `fileboxd.exe`（安装目录 sidecar），若未运行则拉起（`--autostart`）。
+- 维持与 daemon 的命名管道 IPC 连接（复用 `filebox-ipc::client`），实现 `rpc_call` 命令并转发 daemon 事件到前端（`emit("filebox://event", ...)`）。
+- 原生能力：系统托盘、窗口管理、单实例、文件选择对话框（导入密钥、导出路径）、打开挂载点、开机自启（安装器/设置）。
+- **不**在 Tauri 进程持有密钥或直接读写密文。
+
+### 6.2 托盘与窗口
+
+- 托盘菜单：显示主窗口；保险箱快捷子菜单（解锁状态/挂载/卸载/立即同步）；暂停/恢复同步；退出（提示是否同时停止 daemon；有挂载时说明影响）。
+- 关闭主窗口默认最小化到托盘（首次提示可关闭）；单实例：再次启动唤起已有窗口。
+- 安装器默认创建登录自启动项（Tauri 应用托盘启动，可关闭）；daemon 由托盘应用管理或作为同一启动项/计划任务运行，避免重复实例（单实例锁）。
+
+### 6.3 前端与安全
+
+- `frontendDist` 指向 `apps/web/dist` 打包产物；CSP 严格（`default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost; img-src 'self' asset: data:`）。
+- 仅声明必要 capabilities（dialog、opener 限定挂载点路径、shell 不开放任意命令执行）。
+- 前端不存储主密钥/密码到 WebView 存储；解锁对话框提交后立即清空输入。
+
+## 7. 与 daemon 的契约
+
+- 所有业务校验以 daemon 为准；前端校验仅改善体验。
+- 错误 `kind` 到本地化文案映射集中维护（未识别 kind 显示通用错误并附 request_id 便于查日志）。
+- 事件乱序/丢失容错：前端收到关键事件（mount/sync/vault 状态变更）后按需 refetch；重连/重登录后全量刷新可见状态。
+- daemon 重启后：浏览器会话失效需重新 token 登录；vault 解锁状态丢失需重新解锁；Tauri 前端显示连接中断横幅并自动重连。
