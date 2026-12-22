@@ -1,10 +1,14 @@
 [workspace]
 resolver = "2"
-members = ["crates/filebox-core"]
+members = [
+  "crates/filebox-core",
+  "crates/filebox-mount",
+  "crates/filebox-mount-fuse",
+]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.99"
 license = "MIT OR Apache-2.0"
 version = "0.1.0"
 repository = "https://github.com/OWNER/filebox"
@@ -14,6 +18,7 @@ aes-gcm = "0.10"
 aes-siv = "0.7"
 argon2 = { version = "0.5", features = ["std"] }
 base64 = "0.22"
+fuser = "0.23"
 hex = "0.4"
 hkdf = "0.12"
 hmac = "0.12"

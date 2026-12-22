@@ -1,0 +1,23 @@
+[package]
+name = "filebox-mount-fuse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "FileBox Linux FUSE mount adapter"
+
+[lints]
+workspace = true
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+filebox-core = { path = "../filebox-core" }
+filebox-mount = { path = "../filebox-mount" }
+fuser.workspace = true
+libc = "0.2"
+log = "0.4"
+
+[dev-dependencies]
+tempfile.workspace = true

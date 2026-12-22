@@ -303,7 +303,7 @@ impl FileState {
         let first_chunk = if offset > old_size {
             if old_num_chunks == 0 {
                 0
-            } else if old_size % DEFAULT_CHUNK_SIZE as u64 != 0 {
+            } else if !old_size.is_multiple_of(DEFAULT_CHUNK_SIZE as u64) {
                 (old_num_chunks - 1) as u32
             } else {
                 old_num_chunks as u32
@@ -384,7 +384,7 @@ impl FileState {
         let new_num_chunks = Self::num_chunks(new_size);
         let first_chunk = if old_num_chunks == 0 {
             0
-        } else if old_size % DEFAULT_CHUNK_SIZE as u64 != 0 {
+        } else if !old_size.is_multiple_of(DEFAULT_CHUNK_SIZE as u64) {
             (old_num_chunks - 1) as u32
         } else {
             old_num_chunks as u32
