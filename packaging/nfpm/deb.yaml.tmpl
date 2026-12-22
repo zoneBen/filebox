@@ -14,8 +14,9 @@ homepage: "https://github.com/OWNER/filebox"
 license: "MIT"
 depends:
   - libc6 (>= __GLIBC_MIN__)
-  - fuse3
   - systemd
+recommends:
+  - fuse3
 contents:
   - src: __BIN_DIR__/fileboxd
     dst: /opt/apps/filebox/bin/fileboxd

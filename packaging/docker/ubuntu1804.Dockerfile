@@ -10,7 +10,7 @@ ENV RUSTUP_HOME="/root/.rustup"
 ENV CARGO_HOME="/root/.cargo"
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      ca-certificates curl build-essential pkg-config libfuse3-dev fuse3 file \
+      ca-certificates curl build-essential pkg-config file \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \

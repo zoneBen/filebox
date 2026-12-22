@@ -11,8 +11,7 @@ ENV PATH="/root/.cargo/bin:${PATH}"
 ENV RUSTUP_HOME="/root/.rustup"
 ENV CARGO_HOME="/root/.cargo"
 
-RUN yum install -y make gcc gcc-c++ pkgconfig which curl ca-certificates git \
-    && (yum install -y fuse3-devel fuse3 || true)
+RUN yum install -y make gcc gcc-c++ pkgconfig which curl ca-certificates git file
 
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain stable \

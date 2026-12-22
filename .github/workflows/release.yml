@@ -124,7 +124,7 @@ jobs:
             -w /src \
             -e TARGET="${{ matrix.target }}" \
             "filebox-builder:${{ matrix.arch }}" \
-            packaging/docker/build-inside.sh "${{ matrix.target }}"
+            bash packaging/docker/build-inside.sh "${{ matrix.target }}"
       - name: Verify binary architecture and version
         shell: bash
         run: |
@@ -175,7 +175,7 @@ jobs:
           set -euo pipefail
           mkdir -p dist/out
           for a in amd64 arm64 armv7; do
-            packaging/linux/build-packages.sh \
+            bash packaging/linux/build-packages.sh \
               --arch "$a" \
               --version "$VERSION" \
               --bin-dir "dist/normalized/$a" \
@@ -211,6 +211,8 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           pnpm --dir apps/desktop install --frozen-lockfile
+          # Tauri's beforeBuildCommand runs the web build, which needs apps/web deps.
+          pnpm --dir apps/web install --frozen-lockfile
           cargo build --release --locked -p filebox-daemon -p filebox-cli
           # Tauri sidecar binaries must carry the target triple suffix.
           pwsh -File scripts/prepare-desktop-sidecars.ps1 -Profile release -Target x86_64-pc-windows-msvc
