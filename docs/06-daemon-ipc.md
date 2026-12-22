@@ -130,7 +130,7 @@ default_gid = 1000
   - 通知（服务端 → 客户端事件）：`{"jsonrpc":"2.0","method":"event.mount","params":{...}}`（无 id）
 - 订阅事件：连接建立后默认接收所有事件，或发 `events.subscribe { topics: [...] }` 过滤；断线重连后客户端主动调用状态查询方法重新同步状态。
 - IPC 序列化仅使用 `filebox-ipc` 中的强类型结构（`serde`），未知方法返回 `-32601`；参数校验失败 `-32602`。
-- 安全：连接端点仅当前用户可访问（UDS 目录 0700、socket 0600；Windows 管道 ACL 限制当前用户）。daemon 额外校验对端 UID（Linux `SO_PEERCRED`/`getpeereid`）与当前用户一致。**不接受网络 TCP**。
+- 安全：连接端点仅本机可访问（UDS 位于 0750 的 `run/` 目录、socket 0660 归属 `filebox:filebox`；Windows 管道使用按用户/域哈希的端点名并限制当前用户）。daemon 通过 `SO_PEERCRED` 校验对端为 daemon 用户、root 或 `filebox` 组成员（Linux 同时检查 `/proc/<pid>/status` 附加组），其余拒绝。**不接受网络 TCP**。
 
 ### 3.2 方法清单（v1）
 

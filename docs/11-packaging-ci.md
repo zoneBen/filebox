@@ -352,3 +352,13 @@ prepare (版本/元数据)
 2. Ubuntu 18.04 / 20.04 / 22.04（amd64、arm64、armhf 可用的环境）与 CentOS 7（x86_64、aarch64）干净环境安装 deb/rpm 成功；`fileboxd.service` 已 enable 且 `systemctl is-active fileboxd` 为 active；默认目录位于 `/opt/apps/filebox/`；`fileboxctl` 与 Web UI 可正常解锁/挂载（FUSE 环境具备）。
 3. tar.gz 解包后 `install.sh` 安装成功、`uninstall.sh` 卸载干净（默认保留数据、`--purge` 彻底清理）。
 4. Windows 10/11 x64 安装 exe 成功，托盘 GUI 启动并拉起 daemon，能完成创建/解锁/挂载/同步基本流程（Dokan 驱动安装后）。
+
+
+## 8. M6 打包实现补充
+
+- 根目录包含 `README.md`、`USER-GUIDE` 来源 `docs/12-user-manual.md`、`SECURITY.md`、`LICENSE`、`LICENSE-MIT`、`LICENSE-APACHE` 与 `CHANGELOG.md`；tar.gz 打包脚本会复制 README/许可证/USER-GUIDE/SECURITY。
+- Windows Tauri 配置 `bundle.externalBin = ["binaries/fileboxd", "binaries/fileboxctl"]`，构建前由 `scripts/prepare-desktop-sidecars.ps1`（或 `.sh`）把根 workspace 的 release 二进制复制为带目标三元组后缀的 sidecar；安装后与 `FileBox.exe` 同目录，桌面外壳可直接通过兄弟路径拉起 `fileboxd.exe`。
+- NSIS 当前用户安装通过 `apps/desktop/src-tauri/nsis/hooks.nsh` 的 `NSIS_HOOK_POSTINSTALL` / `NSIS_HOOK_PREUNINSTALL` 写入/删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `FileBox` 项；不需要管理员权限，卸载时清理。
+- CI 工作流 `.github/workflows/ci.yml`：前端构建/测试 + Linux/Windows 的 clippy 与 `cargo test --workspace`；release 工作流改用 pnpm 12 以匹配锁文件与构建脚本策略。
+- `deny.toml` 与 `scripts/security-audit.sh` 提供依赖/许可证/广告审查与生产代码调试输出检查；发布前需执行并归档结果（见 [13-security-review.md](13-security-review.md)、[14-release-checklist.md](14-release-checklist.md)）。
+- 已知需要发布环境人工验证的项：旧 glibc 容器（CentOS 7 glibc 2.17 / Ubuntu 18.04 armhf）中 `rusqlite` bundled 与 `ring`（rustls）的交叉编译；GitHub 托管 Windows runner 无法替代真实 Dokan 挂载冒烟；NSIS 安装器签名与 WebView2 行为需在干净 VM 验证。

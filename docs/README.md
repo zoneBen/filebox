@@ -32,6 +32,9 @@ FileBox 是一个跨平台（Windows / Linux）的**加密文件保险箱 + 虚�
 | [09-testing-delivery.md](09-testing-delivery.md) | 测试策略、CI 概览、发布检查 |
 | [10-roadmap.md](10-roadmap.md) | 里程碑与任务拆分 |
 | [11-packaging-ci.md](11-packaging-ci.md) | 各平台安装包规范、目录/服务约定、GitHub Actions 发布流程 |
+| [12-user-manual.md](12-user-manual.md) | 用户手册：安装、首次使用、挂载、同步、密钥恢复、故障排查、隐私 |
+| [13-security-review.md](13-security-review.md) | M6 安全审查记录与残余风险 |
+| [14-release-checklist.md](14-release-checklist.md) | 发布前检查清单与安装包冒烟步骤 |
 
 ## 非目标（v1 明确不做）
 

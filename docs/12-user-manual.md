@@ -1,0 +1,176 @@
+# 12 用户手册：安装、使用、同步与故障排查
+
+> 适用版本：FileBox 0.1.x。设计细节见 [README 索引](README.md)。
+
+## 1. 运行环境与前置条件
+
+| 平台 | 支持范围 | 挂载依赖 | 界面 |
+|------|----------|----------|------|
+| Windows 10+ x64 | NSIS 安装包 exe | Dokan2 驱动（可选，仅挂载需要） | Tauri 桌面应用（托盘）+ `fileboxctl` CLI |
+| Ubuntu 18.04+ | `.deb` (amd64/arm64/armhf)、`.tar.gz` | `fuse3` / `fusermount3`（仅挂载需要） | 浏览器访问 daemon 内置 Web UI + `fileboxctl` |
+| CentOS 7+ | `.rpm` (x86_64/aarch64)、`.tar.gz` | `fuse3` / `fusermount3`（仅挂载需要） | 同上 |
+
+不需要挂载也可以使用加密保险箱与云同步功能。
+
+## 2. 安装与卸载
+
+### 2.1 Linux
+
+所有默认运行、配置、日志、数据目录均在 `/opt/apps/filebox/` 下：
+
+```text
+/opt/apps/filebox/
+├── bin/fileboxd, fileboxctl
+├── config/config.toml, vaults.json, sync_targets.json, web.token
+├── logs/
+├── run/fileboxd.sock, web.port
+└── data/sync/<vault_id>/<target_id>.db, credentials.json
+```
+
+**deb / rpm**：
+
+```bash
+sudo apt install ./filebox_<version>_amd64.deb     # 或 rpm -i / yum localinstall
+```
+
+安装脚本会创建专用系统用户/组 `filebox`（nologin）、初始化目录权限、在 `/etc/fuse.conf` 中启用 `user_allow_other`（如缺失）、安装并启动 `fileboxd.service`（systemd 开机自启）。
+
+**tar.gz**：
+
+```bash
+tar -xzf filebox_<version>_linux_amd64.tar.gz
+cd filebox_<version>_linux_amd64
+sudo ./install.sh                    # 可选: --prefix /opt/apps/filebox --no-systemd --no-start --no-fuse-conf
+```
+
+安装脚本会把执行者加入 `filebox` 组（需要重新登录生效），也可以使用 `sudo -u filebox fileboxctl ...`。
+
+**卸载**：
+
+- deb/rpm 卸载默认保留 `/opt/apps/filebox/{config,data,logs}` 与 `filebox` 用户，避免误删密文与同步状态；
+- 彻底清理请先确认已备份/不再需要数据，再手工删除 `/opt/apps/filebox` 与 `filebox` 用户，或使用 tar.gz 的 `sudo ./uninstall.sh --purge`。
+
+### 2.2 Windows
+
+1. （挂载需要）安装 Dokan2 驱动，安装后重启；
+2. 运行 `FileBox_<version>_x64-setup.exe`，按当前用户安装到 `%LOCALAPPDATA%\Programs\FileBox\`；
+3. 安装器会写入当前用户登录自启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），启动 `FileBox.exe` 托盘；卸载时自动移除；
+4. 数据目录：`%LOCALAPPDATA%\FileBox\`（`config\`、`logs\`、`data\`、`run\`）。卸载默认保留用户数据。
+
+Windows 桌面外壳会在连接不到 daemon 时自动拉起同目录的 `fileboxd.exe`（由安装器作为 sidecar 一并安装），并维护本地命名管道连接。
+
+## 3. 首次使用：创建保险箱与恢复密钥
+
+1. 打开 Web UI（Linux：运行 `fileboxctl web-url` 打开输出链接；Windows：启动 FileBox 托盘应用）：
+   - 浏览器模式首次打开需要输入 Web Token；`fileboxctl web-token` 可查看当前 token；带 `?token=` 的链接会自动登录一次并从地址栏清除 token；
+2. 在引导页选择 **创建新保险箱**：输入名称、存储目录（Linux 下通常是 `filebox` 用户可读写的目录，如 `/opt/apps/filebox/data/vaults/<name>` 或管理员预先 chown 的目录）、密码与 KDF 强度；
+3. 创建成功后立即使用 **导出恢复密钥** 向导：推荐使用独立恢复口令保护，保存为 `.fbkey` 文件并离线备份；
+4. 之后在保险箱详情页可执行：解锁/锁定、挂载/卸载、修改密码、再次导出恢复密钥、移除注册（可选删除磁盘数据）。
+
+### 打开已有保险箱 / 导入恢复密钥
+
+- **打开已有保险箱**：填写已有密文库根目录路径并输入原密码（`vault.register` + `vault.unlock`）；
+- **导入恢复密钥**：浏览器模式上传本机 `.fbkey` 文件（不会上传到云端），Tauri 模式选择本地文件；填写恢复口令与新密码，会在目标目录重建本地 `vault.json` 配置（不覆盖已有密文与新目录的初始目录元数据）；新设备可先导入密钥再配置同步拉取密文库。
+
+## 4. 挂载使用（虚拟磁盘）
+
+### Linux（FUSE3）
+
+前提：安装 `fuse3`（提供 `fusermount3`），`/etc/fuse.conf` 含 `user_allow_other`（安装包脚本已处理），挂载点目录存在且运行 `fileboxd` 的 `filebox` 用户有读写权限：
+
+```bash
+sudo -u filebox fileboxctl mount <vault_id> /mnt/filebox-docs
+# 可选只读: --read-only；允许其他本地用户访问: --allow-other
+fileboxctl unmount <mount_id>
+fileboxctl status            # 查看保险箱与挂载状态
+```
+
+默认文件属主由配置 `mount.default_uid/default_gid`（默认 1000/1000）决定，可在设置页或 `config.toml` 中调整。
+
+### Windows（Dokan2）
+
+1. 在详情页点击 **挂载**，输入盘符（如 `Z:`）或空目录路径，可选只读；
+2. 若提示缺少驱动（`MOUNT_DRIVER_MISSING`），请安装 Dokan2；
+3. 资源管理器中像普通磁盘一样读写，所有操作实时以密文回写；卸载前请关闭占用文件。
+
+挂载点上的明文仅通过驱动在内存中呈现，磁盘上始终是密文；`vault.json` 位于 `.filebox/` 下且不参与同步。
+
+## 5. 云同步（WebDAV / OpenList）
+
+同步以整个保险箱密文库根目录为单元，**远端只保存密文文件与 `.filebox-dir` 目录元数据**，不包含 `.filebox/vault.json`，也不上传任何明文或密钥。
+
+### 5.1 添加 WebDAV 目标
+
+在保险箱详情页 **同步** Tab 点击 **添加同步目标**：
+
+| 字段 | 说明 |
+|------|------|
+| 名称 | 显示名称（也用于冲突副本文件名） |
+| 远端类型 | WebDAV |
+| 远端地址 | 例如 `https://nas.example.com/dav`（远端需 HTTPS；明文 HTTP 仅允许回环地址或显式配置） |
+| 远端根目录 | 例如 `/filebox/backup`，会自动逐级创建 |
+| 用户名/密码 | Basic Auth 凭据（密码不会回显，编辑时留空保持不变） |
+| 自动同步间隔 | 默认 300 秒；填 0 关闭定时同步（仍可手动立即同步） |
+| 排除规则 | 每行/逗号分隔，支持 `*`、`?` 与 `**/` 前缀，如 `**/Thumbs.db` |
+
+### 5.2 添加 OpenList 目标
+
+选择 `OpenList`，填写服务地址（如 `https://openlist.example.com` 或本机 `http://127.0.0.1:5244`）与后台获取的 Token；根目录与 WebDAV 相同。若当前 OpenList 版本 REST API 不兼容，可使用其 WebDAV 端点作为 WebDAV 目标。
+
+### 5.3 触发、状态与冲突
+
+- **手动同步**：目标卡片上的“立即同步”；保存目标时默认勾选“保存后立即同步”；
+- **定时同步**：按 `interval_secs` 自动运行；挂载点发生变更后防抖 3 秒自动触发（`auto_sync` 开启时）；
+- **暂停/恢复**：暂停后不自动同步（手动仍可执行）；恢复会立即触发一次；
+- **状态**：卡片显示阶段（扫描本地/远端、规划、执行）、进度条、当前相对路径、最近结果（上传/下载/删除/冲突/错误计数）；
+- **冲突**：双方修改同一文件时保留本地原文件，并把远端版本另存为 `<name>.conflict-<target>-<YYYYMMDD-HHMMSS>[-n][.ext]`（本地与远端各一份，均为密文）；修改 vs 删除时优先保留有数据的一方并记录冲突。在“查看冲突”中可看到冲突路径与保留方向。冲突副本不会自动清理，请人工核对后删除多余版本。
+
+目标配置存储在 `config/sync_targets.json`，同步基线/冲突记录在 `data/sync/<vault_id>/<target_id>.db`；凭据当前保存在 `data/credentials.json`（0600，见安全限制）。
+
+### 5.4 多设备使用建议
+
+1. 设备 A 创建保险箱并导出恢复密钥；
+2. 设备 A 同步到远端；
+3. 设备 B 新建空目录 → 导入恢复密钥（设置本机密码）→ 添加同一远端目标并同步，即可看到明文文件；
+4. 各设备修改后定时或手动同步；避免两台设备同时离线修改同一文件（会产生冲突副本，但不会丢数据）。
+
+## 6. 密钥、密码与恢复
+
+- **修改密码**：仅用新密码重新包装主密钥，不重新加密已有文件；所有设备各自修改本地密码即可（`vault.json` 不同步）；
+- **恢复密钥 `.fbkey`**：包含被密码/口令包装的主密钥与 vault_id；导出需要解锁保险箱；可带恢复口令或显式确认无口令导出；
+- **忘记密码**：用 `.fbkey` + 恢复口令在新目录导入恢复密钥，然后重新配置同步拉取密文；若既无密码又无恢复密钥，数据不可恢复；
+- **多设备改密**：在其他设备导入旧恢复密钥或使用原密码解锁；改密不会影响同步。
+
+## 7. 故障排查
+
+| 现象 | 排查与处理 |
+|------|-----------|
+| `fileboxctl` 报连接失败/权限拒绝 | 确认 `systemctl status fileboxd`；当前用户是否在 `filebox` 组并已重新登录；或使用 `sudo -u filebox fileboxctl ...`；同一时间只允许一个 `fileboxd` 实例（`run/fileboxd.lock`） |
+| 浏览器访问 Web UI 401 | 运行 `fileboxctl web-url`（读取 `config/web.token` 与 `run/web.port`）重新获取链接；确认端口仅监听 `127.0.0.1`；多次输错 token 会触发 5 分钟锁定，稍后再试 |
+| 挂载提示 `MOUNT_DRIVER_MISSING` | Linux 安装 `fuse3` 并确认 `fusermount3` 在 PATH；Windows 安装 Dokan2；`fileboxctl doctor` 可诊断服务/驱动 |
+| 挂载点提示 `MOUNT_POINT_BUSY` / `VAULT_MOUNTED` | 先卸载已有挂载点；锁定或移除保险箱前必须卸载全部挂载 |
+| 挂载点无法创建/权限错误 | 运行服务的 `filebox` 用户需对目录可写；`chown filebox:filebox <dir>` 或使用其子目录 |
+| 挂载时有程序占用无法卸载 | 关闭打开该文件的程序后重试；Linux 可检查 `lsof`/`fuser`；仍失败可重启 `fileboxd`（会自动尝试卸载并清理挂载） |
+| 同步认证失败 `SYNC_AUTH_FAILED` | 检查 WebDAV 用户名/密码或 OpenList Token、远端 URL 与权限；编辑目标重新填入凭据 |
+| 同步卡在错误或超时 | 检查网络与远端可用性；查看 `logs/` 或 `journalctl -u fileboxd`（不记录凭据）；修复后点击立即同步 |
+| 同步出现大量冲突 | 确认多设备时钟正常，避免同时离线修改同一文件；冲突副本可人工比对后删除；可在同步目标中设置排除规则减少无关文件 |
+| 创建文件提示名称过长/非法 | 明文名称上限 174 UTF-8 字节；禁止 `.filebox`、`.filebox-dir`、`.`、`..`、含 `/` 或 NUL |
+| Windows 资源管理器无法打开某些名字 | 平台保留设备名（如 CON/NUL/COM1）由 Windows 自身限制，请改名使用 |
+| 磁盘空间不足 | 检查 `df -h`；同步/密文临时文件（`.filebox-tmp`、`.filebox-part`）会在失败时清理或可安全删除 |
+| 忘记 Web token | 管理员可删除 `config/web.token` 后重启 `fileboxd` 重新生成（会使旧 token 失效） |
+| 需要重置全部服务状态 | 备份 `/opt/apps/filebox/config` 与 `data` 后，删除 `run/` 与 `logs/` 重启；不要随意删除 `vault.json` 或密文库 |
+
+## 8. 隐私与数据位置
+
+- 本地磁盘上只有密文、加密文件名、`.filebox/vault.json` 与 `.filebox-dir`；密码仅在解锁/创建时提交给本地 daemon，不写入磁盘或日志；
+- Web UI 只通过 `127.0.0.1` 提供，登录后使用 HttpOnly + SameSite=Strict 会话 Cookie；token 保存在权限 0600 的 `config/web.token`；
+- 同步远端仅包含保险箱根目录下的密文与目录元数据，不含 `.filebox/`；
+- 日志不记录密码、密钥、token 或明文内容（相对路径仅指密文存储路径）；
+- 本地状态：`config/sync_targets.json`、`config/vaults.json`、`data/sync/*.db`、`data/credentials.json`（0600）等位置见上文章节；
+- 卸载前如需彻底移除数据，请确认备份后删除 `/opt/apps/filebox/`（或 Windows 的 `%LOCALAPPDATA%\FileBox\`）。
+
+## 9. 升级与备份
+
+- 升级：替换包/运行新安装器，配置与数据保留；首次启动若发现配置格式不兼容会报错而非静默覆盖；
+- 备份：停止写入后复制整个密文库与 `/opt/apps/filebox/config`（或至少保存恢复密钥 + 密文库密文快照）；恢复时保持密文库目录结构与 `.filebox-dir` 完整；
+- 同步状态库丢失时可删除目标状态库（删除目标时勾选删除状态库，或手工删除 `data/sync/<vault>/<target>.db`）后重新同步；存在基线缺失时会按保守策略将双方均有且内容不同的文件视为冲突，不会静默覆盖。

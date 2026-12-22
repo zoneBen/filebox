@@ -77,3 +77,11 @@
 - 用户文档：安装（含 Dokan/FUSE 前置条件）、创建/打开保险箱、挂载使用、同步配置（WebDAV/OpenList 示例）、密钥导出与恢复、常见问题（忘记密码、驱动缺失、冲突处理、只读挂载）。
 - 发布前检查：版本号、CHANGELOG、许可与第三方声明（cargo deny 检查）、无硬编码凭据/调试日志、测试全绿、安装包冒烟测试（虚拟机 Linux/Windows）。
 - 安全提示固定写入文档与 UI：密钥/密码遗失无法恢复；恢复密钥离线保存；WebDAV 建议 HTTPS。
+
+
+## 5. M6 增补测试与检查
+
+- `crates/filebox-core/tests/large_file_streaming.rs`：4 MiB+ 多块文件随机读写与密文开销断言（防 32 位溢出与整文件缓冲回归）。
+- `crates/filebox-sync/tests/sync_stability.rs`：30 轮确定性随机本地/远端增删改后收敛一致性；注入首个上传 Retryable 失败验证自动重试收敛；恶意远端 `../` 路径不逃逸根目录；文件/目录类型冲突仅报错不覆盖数据。
+- 安全审查与发布清单见 [13-security-review.md](13-security-review.md)、[14-release-checklist.md](14-release-checklist.md)；本地检查脚本 `scripts/security-audit.sh`。
+- CI：`.github/workflows/ci.yml`（前端 + Linux/Windows clippy/test）；发布工作流见 [11-packaging-ci.md](11-packaging-ci.md) §8。
