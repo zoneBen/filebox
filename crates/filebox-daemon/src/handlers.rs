@@ -808,8 +808,19 @@ fn handle_sync_target_remove(
     params: SyncTargetRemoveParams,
 ) -> Result<Value, DaemonError> {
     let _admin = lock_admin(state);
-    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
-    manager.remove_target(&state.paths, &params.target_id, params.delete_state_db)?;
+    let vault_id = {
+        let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager
+            .target_vault_id(&params.target_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))?
+    };
+    {
+        let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.remove_target(&state.paths, &params.target_id, params.delete_state_db)?;
+    }
+    if params.delete_state_db {
+        sync_manager::remove_state_db_with_retry(&state.paths, &vault_id, &params.target_id)?;
+    }
     Ok(json!({}))
 }
 

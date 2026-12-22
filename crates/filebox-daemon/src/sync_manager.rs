@@ -478,10 +478,7 @@ impl SyncManager {
         self.save_targets(paths)?;
         self.save_credentials(paths)?;
         if delete_state_db {
-            let db_path = state_db_path(paths, &record.vault_id, target_id);
-            let _ = std::fs::remove_file(&db_path);
-            let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-            let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+            let _ = try_remove_state_db(paths, &record.vault_id, target_id);
         }
         Ok(())
     }
@@ -672,6 +669,47 @@ pub fn state_db_path(paths: &AppPaths, vault_id: &str, target_id: &str) -> std::
         .join("sync")
         .join(vault_id)
         .join(format!("{target_id}.db"))
+}
+
+fn try_remove_state_db(paths: &AppPaths, vault_id: &str, target_id: &str) -> bool {
+    let db_path = state_db_path(paths, vault_id, target_id);
+    let targets = [
+        db_path.clone(),
+        db_path.with_extension("db-wal"),
+        db_path.with_extension("db-shm"),
+    ];
+    let mut all_removed = true;
+    for path in &targets {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => all_removed = false,
+        }
+    }
+    all_removed
+}
+
+/// Remove a target's state DB files, retrying briefly while an aborted sync
+/// worker releases SQLite/WAL handles (notably on Windows).
+pub fn remove_state_db_with_retry(
+    paths: &AppPaths,
+    vault_id: &str,
+    target_id: &str,
+) -> Result<(), DaemonError> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if try_remove_state_db(paths, vault_id, target_id) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            let db_path = state_db_path(paths, vault_id, target_id);
+            return Err(DaemonError::Io(std::io::Error::other(format!(
+                "failed to delete sync state database {} (still in use)",
+                db_path.display()
+            ))));
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// Map a sync error into a daemon RPC error.
