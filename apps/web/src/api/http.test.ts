@@ -51,6 +51,26 @@ describe("httpRequestFor", () => {
       path: "/api/auth/logout",
       body: {},
     });
+    expect(httpRequestFor("sync.targets.list", { vault_id: "v1" })).toEqual({
+      method: "GET",
+      path: "/api/sync/targets?vault_id=v1",
+    });
+    expect(
+      httpRequestFor("sync.target.update", { target_id: "t1", patch: { name: "NAS" } }),
+    ).toEqual({
+      method: "PATCH",
+      path: "/api/sync/targets/t1",
+      body: { name: "NAS" },
+    });
+    expect(httpRequestFor("sync.run", { target_id: "t1" })).toEqual({
+      method: "POST",
+      path: "/api/sync/targets/t1/run",
+      body: {},
+    });
+    expect(httpRequestFor("sync.conflicts.list", { target_id: "t1" })).toEqual({
+      method: "GET",
+      path: "/api/sync/targets/t1/conflicts",
+    });
     expect(httpRequestFor("unknown.method", {})).toBeNull();
   });
 });

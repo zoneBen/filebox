@@ -177,7 +177,7 @@ export function VaultDetailPage() {
             onRemoved={() => navigate("/")}
           />
         ) : null}
-        {tab === "sync" ? <SyncTab /> : null}
+        {tab === "sync" ? <SyncTab vault={vault} /> : null}
       </div>
 
       <UnlockDialog vault={unlockTarget} onClose={() => setUnlockTarget(null)} />

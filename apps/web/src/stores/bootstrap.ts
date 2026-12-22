@@ -1,8 +1,14 @@
 import { getTransport, toApiError } from "../api/transport";
-import type { ConnectionStatus, ToastEvent } from "../api/types";
+import type {
+  ConflictEventPayload,
+  ConnectionStatus,
+  SyncEventPayload,
+  ToastEvent,
+} from "../api/types";
 import { useConfigStore } from "./config";
 import { useConnectionStore } from "./connection";
 import { useUiStore } from "./ui";
+import { useSyncStore } from "./sync";
 import { useVaultsStore } from "./vaults";
 
 async function refreshAll(): Promise<void> {
@@ -33,6 +39,30 @@ export function startAppSync(): () => void {
       case "event.mount":
         void useVaultsStore.getState().refresh();
         break;
+      case "event.sync": {
+        const payload = event.params as unknown as SyncEventPayload;
+        void useSyncStore.getState().refreshAllKnown();
+        if (payload?.phase === "failed" && payload.error) {
+          useUiStore.getState().addToast({
+            level: "error",
+            title: "Sync failed",
+            message: payload.error,
+          });
+        }
+        break;
+      }
+      case "event.conflict": {
+        const payload = event.params as unknown as ConflictEventPayload;
+        void useSyncStore.getState().refreshAllKnown();
+        if (payload?.conflict_path) {
+          useUiStore.getState().addToast({
+            level: "warning",
+            title: "Sync conflict",
+            message: payload.conflict_path,
+          });
+        }
+        break;
+      }
       case "event.toast": {
         const toast = event.params as unknown as ToastEvent;
         const level = ["info", "success", "warning", "error"].includes(toast?.level)

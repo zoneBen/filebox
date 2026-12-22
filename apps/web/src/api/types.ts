@@ -130,3 +130,111 @@ export interface ConnectionStatus {
   endpoint?: string;
   error?: string | null;
 }
+
+export type SyncRunState = "idle" | "queued" | "running" | "error";
+
+export interface SyncProgress {
+  done: number;
+  total: number;
+  current?: string | null;
+}
+
+export interface SyncSummaryInfo {
+  uploaded: number;
+  downloaded: number;
+  deleted: number;
+  conflicts: number;
+  errors: number;
+  scanned_local: number;
+  scanned_remote: number;
+  started_at: string;
+  finished_at: string;
+}
+
+export interface SyncStatusInfo {
+  target_id: string;
+  vault_id: string;
+  state: SyncRunState;
+  phase?: string | null;
+  progress?: SyncProgress | null;
+  result?: SyncSummaryInfo | null;
+  error?: string | null;
+  last_sync_at?: string | null;
+  next_planned_at?: string | null;
+  paused: boolean;
+  running: boolean;
+}
+
+export interface SyncTargetInfo {
+  id: string;
+  vault_id: string;
+  name: string;
+  backend: "webdav" | "openlist" | string;
+  root: string;
+  enabled: boolean;
+  auto_sync: boolean;
+  interval_secs: number;
+  conflict_policy: string;
+  exclude: string[];
+  config: Record<string, unknown>;
+  has_secret: boolean;
+  status: SyncStatusInfo;
+}
+
+export interface SyncTargetAddInput {
+  vault_id: string;
+  name: string;
+  backend: "webdav" | "openlist";
+  root: string;
+  config: Record<string, unknown>;
+  secrets: Record<string, unknown>;
+  options: {
+    enabled: boolean;
+    auto_sync: boolean;
+    interval_secs: number;
+    conflict_policy: string;
+    exclude: string[];
+  };
+}
+
+export interface SyncTargetPatch {
+  name?: string;
+  backend?: "webdav" | "openlist";
+  root?: string;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
+  enabled?: boolean;
+  auto_sync?: boolean;
+  interval_secs?: number;
+  conflict_policy?: string;
+  exclude?: string[];
+}
+
+export interface SyncTargetTestResult {
+  ok: boolean;
+  latency_ms: number;
+  message?: string | null;
+}
+
+export interface ConflictRecordInfo {
+  id: number;
+  rel_path: string;
+  conflict_path: string;
+  detected_at: string;
+  resolved_at?: string | null;
+  local_kept: boolean;
+}
+
+export interface SyncEventPayload {
+  target_id: string;
+  phase?: string;
+  progress?: SyncProgress;
+  result?: SyncSummaryInfo;
+  error?: string;
+}
+
+export interface ConflictEventPayload {
+  target_id: string;
+  rel_path: string;
+  conflict_path: string;
+}

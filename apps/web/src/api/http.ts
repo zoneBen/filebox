@@ -83,6 +83,59 @@ export function httpRequestFor(method: string, rawParams: unknown): HttpRequestS
       return { method: "PATCH", path: "/api/config", body: params };
     case "events.subscribe":
       return { method: "POST", path: "/api/events/subscribe", body: params };
+    case "sync.targets.list": {
+      const vaultId = typeof params.vault_id === "string" && params.vault_id
+        ? `?vault_id=${enc(params.vault_id)}`
+        : "";
+      return { method: "GET", path: `/api/sync/targets${vaultId}` };
+    }
+    case "sync.target.add":
+      return { method: "POST", path: "/api/sync/targets", body: params };
+    case "sync.target.update":
+      return {
+        method: "PATCH",
+        path: `/api/sync/targets/${enc(params.target_id)}`,
+        body: params.patch ?? {},
+      };
+    case "sync.target.remove":
+      return {
+        method: "DELETE",
+        path: `/api/sync/targets/${enc(params.target_id)}${params.delete_state_db ? "?delete_state_db=true" : ""}`,
+      };
+    case "sync.target.test":
+      return {
+        method: "POST",
+        path: `/api/sync/targets/${enc(params.target_id)}/test`,
+        body: {},
+      };
+    case "sync.run":
+      return {
+        method: "POST",
+        path: `/api/sync/targets/${enc(params.target_id)}/run`,
+        body: {},
+      };
+    case "sync.pause":
+      return {
+        method: "POST",
+        path: `/api/sync/targets/${enc(params.target_id)}/pause`,
+        body: {},
+      };
+    case "sync.resume":
+      return {
+        method: "POST",
+        path: `/api/sync/targets/${enc(params.target_id)}/resume`,
+        body: {},
+      };
+    case "sync.status":
+      return {
+        method: "GET",
+        path: `/api/sync/targets/${enc(params.target_id)}/status`,
+      };
+    case "sync.conflicts.list":
+      return {
+        method: "GET",
+        path: `/api/sync/targets/${enc(params.target_id)}/conflicts`,
+      };
     default:
       return null;
   }
