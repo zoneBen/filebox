@@ -1,6 +1,6 @@
 # 13 M6 安全审查记录
 
-审查范围：本仓库 0.1.0 里程碑代码（核心加密、挂载、IPC、daemon、Web 服务、同步、桌面外壳、打包脚本）。本记录为静态审查与自动化回归检查结果，不构成第三方密码学审计。
+审查范围：本仓库 0.2.0 里程碑代码（核心加密、挂载、IPC、daemon、Web 服务、同步、桌面外壳、打包脚本）。本记录为静态审查与自动化回归检查结果，不构成第三方密码学审计。
 
 ## 1. 密钥与敏感数据零化
 
@@ -11,7 +11,7 @@
 | 文件块明文缓存/内容密钥 | 通过 | `repo/file.rs` 的块缓存与 `content_key` 使用 `Zeroizing`。 |
 | 恢复密钥导出/导入缓冲 | 通过 | `key_export` 内的解封密钥与明文 JSON 缓冲使用 `Zeroizing`；导出文件权限 0600（Unix）。 |
 | 密码/口令请求字符串 | 部分 | IPC/Web 请求参数中的 String 在请求释放时正常释放，但 Rust 不保证普通 String 零化；已避免日志/磁盘持久化。后续可引入 `secrecy`/`Zeroize` 请求包装。 |
-| 同步凭据 | 部分 | 结果对象永不回传凭据；当前存储于 `data/credentials.json`（原子写 0600）。系统 keyring 接入未完成，已列为已知限制。 |
+| 同步凭据 | 通过（Windows；回退保留） | 结果对象永不回传凭据；Windows 生产安装使用系统 Credential Manager（`filebox.sync`），`data/credentials.json` 仅作无 keyring/测试环境的 0600 回退，keyring 迁移后清空文件内容。 |
 
 ## 2. 日志与错误脱敏
 
@@ -55,5 +55,5 @@
 
 ## 7. 结论与后续
 
-- 未发现 CRITICAL 级问题；HIGH 级为同步凭据 keyring 未接入与普通密码字符串未强制零化，已在 `SECURITY.md` 与用户手册中披露。
+- 未发现 CRITICAL 级问题；密码学 HIGH 项“大文件 GCM nonce 跨块复用”已在 0.2.0 修复（文件格式 v2：nonce 绑定 chunk_index 并保留 v1 读取/升级）。同步凭据已接入 Windows Credential Manager；普通 IPC 密码 String 的即时零化仍作为已披露的低优先级边界。
 - 发布前需完成：真实 Linux/Windows 环境安装包冒烟、`cargo deny check` 执行、代码签名（可选）、浏览器/桌面手工走查。

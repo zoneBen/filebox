@@ -11,10 +11,11 @@ use zeroize::Zeroizing;
 
 use super::{PlainRelPath, RepoInner, VaultRepo};
 use crate::constants::{
-    CHUNK_OVERHEAD, DEFAULT_CHUNK_EXP, DEFAULT_CHUNK_SIZE, FILE_HEADER_LEN, MAX_PLAINTEXT_SIZE,
+    CHUNK_OVERHEAD, DEFAULT_CHUNK_EXP, DEFAULT_CHUNK_SIZE, FILE_HEADER_LEN, FORMAT_VERSION,
+    LEGACY_FORMAT_VERSION, MAX_PLAINTEXT_SIZE,
 };
 use crate::error::{Error, Result};
-use crate::format::chunk::{decrypt_chunk, encrypt_chunk, fresh_nonce_seq};
+use crate::format::chunk::{decrypt_chunk_version, encrypt_chunk_version, fresh_nonce_seq};
 use crate::format::header::{
     chunk_ciphertext_offset, ciphertext_size_from_plaintext_len, encode_header, parse_header,
     plaintext_size_from_ciphertext_len, FileHeader,
@@ -152,6 +153,7 @@ impl ChunkCache {
 pub(crate) struct FileState {
     file: File,
     content_key: Zeroizing<[u8; 32]>,
+    mac_key: Zeroizing<[u8; 32]>,
     header: FileHeader,
     size: u64,
     cache: ChunkCache,
@@ -183,10 +185,16 @@ impl FileState {
         }
     }
 
-    fn new_created(file: File, content_key: &[u8; 32], header: FileHeader) -> Self {
+    fn new_created(
+        file: File,
+        content_key: &[u8; 32],
+        mac_key: &[u8; 32],
+        header: FileHeader,
+    ) -> Self {
         Self {
             file,
             content_key: Zeroizing::new(*content_key),
+            mac_key: Zeroizing::new(*mac_key),
             header,
             size: 0,
             cache: ChunkCache::new(CHUNK_CACHE_CAPACITY),
@@ -205,10 +213,51 @@ impl FileState {
         Ok(Self {
             file,
             content_key: Zeroizing::new(*content_key),
+            mac_key: Zeroizing::new(*mac_key),
             header,
             size,
             cache: ChunkCache::new(CHUNK_CACHE_CAPACITY),
         })
+    }
+
+    /// Upgrade a legacy v1 file to current format v2 before any mutation.
+    ///
+    /// v1 and v2 keep identical header/chunk sizes, so each chunk can be
+    /// decrypted and re-encrypted in place under a fresh file_id and v2
+    /// nonce (file_id prefix || chunk_index || fresh seq). The v2 header is
+    /// written only after all chunks are converted.
+    fn ensure_current_format(&mut self) -> Result<()> {
+        if self.header.format_version() == FORMAT_VERSION {
+            return Ok(());
+        }
+        if self.header.format_version() != LEGACY_FORMAT_VERSION {
+            return Err(Error::CorruptFile("unsupported file format version"));
+        }
+        let mut new_file_id = [0u8; 16];
+        OsRng.fill_bytes(&mut new_file_id);
+        let new_header_bytes = encode_header(&self.mac_key, &new_file_id, self.header.chunk_exp())?;
+        let new_header = parse_header(&self.mac_key, &new_header_bytes)?;
+        let chunk_count = Self::num_chunks(self.size) as u32;
+        for index in 0..chunk_count {
+            let (old_seq, plaintext) = self.load_chunk(index)?;
+            let seq = fresh_nonce_seq(old_seq);
+            let ciphertext = encrypt_chunk_version(
+                FORMAT_VERSION,
+                &self.content_key,
+                &new_file_id,
+                new_header.prefix(),
+                index,
+                seq,
+                &plaintext,
+            )?;
+            write_all_at(&self.file, chunk_ciphertext_offset(index), &ciphertext)
+                .map_err(map_io)?;
+        }
+        write_all_at(&self.file, 0, &new_header_bytes).map_err(map_io)?;
+        self.file.sync_data().map_err(Error::Io)?;
+        self.header = new_header;
+        self.cache.clear();
+        Ok(())
     }
 
     fn load_chunk(&mut self, index: u32) -> Result<(Option<u32>, Vec<u8>)> {
@@ -225,7 +274,8 @@ impl FileState {
             .try_into()
             .map_err(|_| Error::CorruptFile("missing chunk nonce sequence"))?;
         let seq = u32::from_be_bytes(seq_bytes);
-        let plaintext = decrypt_chunk(
+        let plaintext = decrypt_chunk_version(
+            self.header.format_version(),
             &self.content_key,
             self.header.file_id(),
             self.header.prefix(),
@@ -248,7 +298,8 @@ impl FileState {
         previous_seq: Option<u32>,
     ) -> Result<()> {
         let seq = fresh_nonce_seq(previous_seq);
-        let ciphertext = encrypt_chunk(
+        let ciphertext = encrypt_chunk_version(
+            FORMAT_VERSION,
             &self.content_key,
             self.header.file_id(),
             self.header.prefix(),
@@ -289,6 +340,7 @@ impl FileState {
         if data.is_empty() {
             return Ok(0);
         }
+        self.ensure_current_format()?;
         let end = offset
             .checked_add(data.len() as u64)
             .ok_or(Error::FileTooLarge)?;
@@ -351,6 +403,27 @@ impl FileState {
         if new_size == self.size {
             return Ok(());
         }
+        if self.header.format_version() != FORMAT_VERSION && new_size == 0 {
+            // Truncating to zero needs only a fresh v2 header; no old chunks
+            // need to be re-encrypted.
+            if self.header.format_version() != LEGACY_FORMAT_VERSION {
+                return Err(Error::CorruptFile("unsupported file format version"));
+            }
+            let mut new_file_id = [0u8; 16];
+            OsRng.fill_bytes(&mut new_file_id);
+            let header_bytes = encode_header(&self.mac_key, &new_file_id, self.header.chunk_exp())?;
+            let header = parse_header(&self.mac_key, &header_bytes)?;
+            self.file
+                .set_len(FILE_HEADER_LEN as u64)
+                .map_err(Error::Io)?;
+            write_all_at(&self.file, 0, &header_bytes).map_err(map_io)?;
+            self.file.sync_data().map_err(Error::Io)?;
+            self.header = header;
+            self.cache.clear();
+            self.size = 0;
+            return Ok(());
+        }
+        self.ensure_current_format()?;
         if new_size == 0 {
             self.cache.clear();
             self.file
@@ -628,7 +701,7 @@ impl VaultRepo {
             std::io::Write::write_all(&mut file, &header_bytes).map_err(Error::Io)?;
             file.sync_data().map_err(Error::Io)?;
             let header = parse_header(mac_key, &header_bytes)?;
-            let state = FileState::new_created(file, content_key, header);
+            let state = FileState::new_created(file, content_key, mac_key, header);
             let state_arc = Arc::new(Mutex::new(state));
             let path_arc = Arc::new(Mutex::new(path.clone()));
             self.inner
@@ -810,6 +883,75 @@ mod tests {
         }
         .validate()
         .is_ok());
+    }
+
+    #[test]
+    fn legacy_v1_file_is_upgraded_in_place_on_first_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("legacy.fbx");
+        let content_key = [0x11u8; 32];
+        let mac_key = [0x22u8; 32];
+        let file_id = [0x33u8; 16];
+        let header =
+            crate::format::header::encode_header_v1(&mac_key, &file_id, DEFAULT_CHUNK_EXP).unwrap();
+        let prefix: [u8; 24] = header[..24].try_into().unwrap();
+        let plaintext = b"legacy hello";
+        let chunk = crate::format::chunk::encrypt_chunk_version(
+            1,
+            &content_key,
+            &file_id,
+            &prefix,
+            0,
+            0x1234_5678,
+            plaintext,
+        )
+        .unwrap();
+        {
+            use std::io::Write as _;
+            let mut file = FsOpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            file.write_all(&header).unwrap();
+            file.write_all(&chunk).unwrap();
+        }
+
+        let file = FsOpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut state = FileState::from_existing(file, &content_key, &mac_key).unwrap();
+        assert_eq!(state.header.format_version(), LEGACY_FORMAT_VERSION);
+        let mut buf = [0u8; 12];
+        assert_eq!(state.read_at(0, &mut buf).unwrap(), 12);
+        assert_eq!(&buf, plaintext);
+
+        // First write must transparently rewrite chunks/header into v2.
+        assert_eq!(state.write_at(0, b"NEW").unwrap(), 3);
+        assert_eq!(state.header.format_version(), FORMAT_VERSION);
+        let mut buf = [0u8; 12];
+        assert_eq!(state.read_at(0, &mut buf).unwrap(), 12);
+        assert_eq!(&buf, b"NEWacy hello");
+        drop(state);
+
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(&raw[..4], b"FBX2");
+        assert_eq!(raw[4], FORMAT_VERSION);
+
+        // Reopening the upgraded file reads the updated plaintext.
+        let file = FsOpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&path)
+            .unwrap();
+        let mut state = FileState::from_existing(file, &content_key, &mac_key).unwrap();
+        let mut buf = [0u8; 12];
+        assert_eq!(state.read_at(0, &mut buf).unwrap(), 12);
+        assert_eq!(&buf, b"NEWacy hello");
     }
 
     #[test]

@@ -70,8 +70,19 @@ function CreateVaultForm({ onCreated }: FormProps) {
       m = Number.parseInt(mCost, 10);
       iters = Number.parseInt(tCost, 10);
       parallel = Number.parseInt(pCost, 10);
-      if (!Number.isFinite(m) || m < 8 || !Number.isFinite(iters) || iters < 1 || !Number.isFinite(parallel) || parallel < 1) {
-        return { error: t("errors.INVALID_ARGUMENT") };
+      if (
+        !Number.isInteger(m) ||
+        !Number.isInteger(iters) ||
+        !Number.isInteger(parallel) ||
+        m < 8 ||
+        m > 1048576 ||
+        iters < 1 ||
+        iters > 16 ||
+        parallel < 1 ||
+        parallel > 16 ||
+        m < 8 * parallel
+      ) {
+        return { error: t("create.kdf.invalid") };
       }
     }
     return {
@@ -90,6 +101,7 @@ function CreateVaultForm({ onCreated }: FormProps) {
     if (!path.trim()) return setError(t("fields.pathRequired"));
     if (!password) return setError(t("fields.passwordRequired"));
     if (password.length < 8) return setError(t("fields.passwordTooShort"));
+    if (password.length > 1024) return setError(t("fields.passwordTooLong"));
     if (password !== confirm) return setError(t("fields.passwordsMismatch"));
     const kdf = buildKdf();
     if (kdf && "error" in kdf) return setError(kdf.error);
@@ -210,6 +222,7 @@ function CreateVaultForm({ onCreated }: FormProps) {
                 className="input"
                 type="number"
                 min={8}
+                max={1048576}
                 value={mCost}
                 onChange={(event) => setMCost(event.target.value)}
               />
@@ -220,6 +233,7 @@ function CreateVaultForm({ onCreated }: FormProps) {
                 className="input"
                 type="number"
                 min={1}
+                max={16}
                 value={tCost}
                 onChange={(event) => setTCost(event.target.value)}
               />
@@ -230,6 +244,7 @@ function CreateVaultForm({ onCreated }: FormProps) {
                 className="input"
                 type="number"
                 min={1}
+                max={16}
                 value={pCost}
                 onChange={(event) => setPCost(event.target.value)}
               />
@@ -417,6 +432,7 @@ function ImportKeyForm() {
     if (!path.trim()) return setError(t("fields.pathRequired"));
     if (!password) return setError(t("fields.passwordRequired"));
     if (password.length < 8) return setError(t("fields.passwordTooShort"));
+    if (password.length > 1024) return setError(t("fields.passwordTooLong"));
     if (password !== confirm) return setError(t("fields.passwordsMismatch"));
     setSubmitting(true);
     try {

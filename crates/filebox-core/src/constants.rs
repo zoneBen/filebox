@@ -3,13 +3,19 @@
 //! Any change to these values must bump the corresponding format version and
 //! update `docs/03-crypto-format.md` plus the golden vectors in `fixtures/`.
 
-/// File content header magic (4 bytes ASCII).
-pub const FILE_MAGIC: [u8; 4] = *b"FBX1";
+/// File content header magic (4 bytes ASCII, format v2).
+pub const FILE_MAGIC: [u8; 4] = *b"FBX2";
+/// Legacy file content header magic (format v1, read/upgrade compatibility).
+pub const LEGACY_FILE_MAGIC: [u8; 4] = *b"FBX1";
 /// Directory metadata magic (4 bytes ASCII).
 pub const DIR_MAGIC: [u8; 4] = *b"FBD1";
+/// Directory metadata schema version (unchanged from v1).
+pub const DIR_FORMAT_VERSION: u8 = 0x01;
 
-/// Current format version for file headers and directory metadata.
-pub const FORMAT_VERSION: u8 = 0x01;
+/// Current file format version (v2 nonce binds chunk_index and file_id).
+pub const FORMAT_VERSION: u8 = 0x02;
+/// Legacy file format version (v1 32-bit seq nonce; read/upgrade only).
+pub const LEGACY_FORMAT_VERSION: u8 = 0x01;
 /// Current vault configuration (`vault.json`) schema version.
 pub const VAULT_CONFIG_VERSION: u8 = 1;
 /// Vault configuration `format` identifier.

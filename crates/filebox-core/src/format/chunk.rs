@@ -1,17 +1,35 @@
 //! Per-chunk ciphertext layout: `nonce_seq(4B) || ciphertext || tag(16B)`.
+//!
+//! - Format v2 nonce: `file_id[0..4] || chunk_index (u32 BE) || nonce_seq (u32 BE)`.
+//!   Binding `chunk_index` removes cross-chunk nonce collisions for large files,
+//!   and each rewrite picks a fresh random `nonce_seq` for that chunk.
+//! - Format v1 nonce (legacy read/upgrade only):
+//!   `file_id[0..8] || nonce_seq (u32 BE)`.
 
 use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::constants::{
-    CHUNK_OVERHEAD, DEFAULT_CHUNK_SIZE, FULL_CHUNK_CIPHERTEXT_LEN, HEADER_PREFIX_LEN, KEY_LEN,
-    MAX_CHUNK_SIZE, MIN_CHUNK_CIPHERTEXT_LEN, NONCE_LEN, NONCE_SEQ_LEN,
+    CHUNK_OVERHEAD, DEFAULT_CHUNK_SIZE, FORMAT_VERSION, FULL_CHUNK_CIPHERTEXT_LEN,
+    HEADER_PREFIX_LEN, KEY_LEN, LEGACY_FORMAT_VERSION, MAX_CHUNK_SIZE, MIN_CHUNK_CIPHERTEXT_LEN,
+    NONCE_LEN, NONCE_SEQ_LEN,
 };
 use crate::crypto::aead;
 use crate::error::{Error, Result};
 
-/// Build the 12-byte AES-GCM nonce: `file_id[0..8] || nonce_seq (BE)`.
-pub fn build_nonce(file_id: &[u8; 16], nonce_seq: u32) -> [u8; NONCE_LEN] {
+/// Build the v2 12-byte AES-GCM nonce:
+/// `file_id[0..4] || chunk_index (u32 BE) || nonce_seq (u32 BE)`.
+pub fn build_nonce(file_id: &[u8; 16], chunk_index: u32, nonce_seq: u32) -> [u8; NONCE_LEN] {
+    let mut nonce = [0u8; NONCE_LEN];
+    nonce[..4].copy_from_slice(&file_id[..4]);
+    nonce[4..8].copy_from_slice(&chunk_index.to_be_bytes());
+    nonce[8..].copy_from_slice(&nonce_seq.to_be_bytes());
+    nonce
+}
+
+/// Build the legacy v1 12-byte AES-GCM nonce:
+/// `file_id[0..8] || nonce_seq (u32 BE)`.
+pub fn build_nonce_v1(file_id: &[u8; 16], nonce_seq: u32) -> [u8; NONCE_LEN] {
     let mut nonce = [0u8; NONCE_LEN];
     nonce[..8].copy_from_slice(&file_id[..8]);
     nonce[8..].copy_from_slice(&nonce_seq.to_be_bytes());
@@ -53,10 +71,10 @@ pub fn validate_chunk_storage_len(len: usize, is_last: bool) -> Result<()> {
     Ok(())
 }
 
-/// Encrypt one plaintext chunk (1..=4096 bytes) into its stored representation.
+/// Encrypt one plaintext chunk (1..=4096 bytes) in the current format (v2).
 ///
 /// The caller chooses `nonce_seq`; a fresh random value should be used for
-/// every write of a chunk (see [`fresh_nonce_seq`]).
+/// every rewrite of a chunk (see [`fresh_nonce_seq`]).
 pub fn encrypt_chunk(
     content_key: &[u8; KEY_LEN],
     file_id: &[u8; 16],
@@ -65,12 +83,40 @@ pub fn encrypt_chunk(
     nonce_seq: u32,
     plaintext: &[u8],
 ) -> Result<Vec<u8>> {
+    encrypt_chunk_version(
+        FORMAT_VERSION,
+        content_key,
+        file_id,
+        header_prefix,
+        chunk_index,
+        nonce_seq,
+        plaintext,
+    )
+}
+
+/// Encrypt one chunk using an explicit format version (1 legacy, 2 current).
+pub fn encrypt_chunk_version(
+    version: u8,
+    content_key: &[u8; KEY_LEN],
+    file_id: &[u8; 16],
+    header_prefix: &[u8; HEADER_PREFIX_LEN],
+    chunk_index: u32,
+    nonce_seq: u32,
+    plaintext: &[u8],
+) -> Result<Vec<u8>> {
+    if !matches!(version, LEGACY_FORMAT_VERSION | FORMAT_VERSION) {
+        return Err(Error::CorruptFile("unsupported chunk format version"));
+    }
     if plaintext.is_empty() || plaintext.len() > MAX_CHUNK_SIZE {
         return Err(Error::InvalidArgument(
             "chunk plaintext must be 1..=4096 bytes",
         ));
     }
-    let nonce = build_nonce(file_id, nonce_seq);
+    let nonce = if version == LEGACY_FORMAT_VERSION {
+        build_nonce_v1(file_id, nonce_seq)
+    } else {
+        build_nonce(file_id, chunk_index, nonce_seq)
+    };
     let aad = build_aad(header_prefix, chunk_index);
     let ciphertext = aead::encrypt(content_key, &nonce, &aad, plaintext)?;
     let mut out = Vec::with_capacity(CHUNK_OVERHEAD + plaintext.len());
@@ -80,7 +126,7 @@ pub fn encrypt_chunk(
     Ok(out)
 }
 
-/// Decrypt and authenticate one stored chunk.
+/// Decrypt and authenticate one stored chunk in the current format (v2).
 pub fn decrypt_chunk(
     content_key: &[u8; KEY_LEN],
     file_id: &[u8; 16],
@@ -88,6 +134,28 @@ pub fn decrypt_chunk(
     chunk_index: u32,
     chunk_bytes: &[u8],
 ) -> Result<Vec<u8>> {
+    decrypt_chunk_version(
+        FORMAT_VERSION,
+        content_key,
+        file_id,
+        header_prefix,
+        chunk_index,
+        chunk_bytes,
+    )
+}
+
+/// Decrypt and authenticate one stored chunk using an explicit format version.
+pub fn decrypt_chunk_version(
+    version: u8,
+    content_key: &[u8; KEY_LEN],
+    file_id: &[u8; 16],
+    header_prefix: &[u8; HEADER_PREFIX_LEN],
+    chunk_index: u32,
+    chunk_bytes: &[u8],
+) -> Result<Vec<u8>> {
+    if !matches!(version, LEGACY_FORMAT_VERSION | FORMAT_VERSION) {
+        return Err(Error::CorruptFile("unsupported chunk format version"));
+    }
     if !(MIN_CHUNK_CIPHERTEXT_LEN..=FULL_CHUNK_CIPHERTEXT_LEN).contains(&chunk_bytes.len()) {
         return Err(Error::CorruptFile("invalid chunk length"));
     }
@@ -95,7 +163,11 @@ pub fn decrypt_chunk(
         .try_into()
         .map_err(|_| Error::CorruptFile("missing chunk nonce_seq"))?;
     let nonce_seq = u32::from_be_bytes(seq_bytes);
-    let nonce = build_nonce(file_id, nonce_seq);
+    let nonce = if version == LEGACY_FORMAT_VERSION {
+        build_nonce_v1(file_id, nonce_seq)
+    } else {
+        build_nonce(file_id, chunk_index, nonce_seq)
+    };
     let aad = build_aad(header_prefix, chunk_index);
     let plaintext = aead::decrypt(content_key, &nonce, &aad, &chunk_bytes[NONCE_SEQ_LEN..])?;
     if plaintext.is_empty() || plaintext.len() > DEFAULT_CHUNK_SIZE {
@@ -114,10 +186,22 @@ mod tests {
 
     #[test]
     fn nonce_and_aad_layout() {
-        let nonce = build_nonce(&FILE_ID, 0x01020304);
+        let nonce = build_nonce(&FILE_ID, 0x0A0B0C0D, 0x01020304);
         assert_eq!(nonce.len(), 12);
-        assert_eq!(&nonce[..8], &FILE_ID[..8]);
+        assert_eq!(&nonce[..4], &FILE_ID[..4]);
+        assert_eq!(&nonce[4..8], &[0x0A, 0x0B, 0x0C, 0x0D]);
         assert_eq!(&nonce[8..], &[1, 2, 3, 4]);
+
+        // Legacy v1 nonce layout remains available for reading old files.
+        assert_ne!(
+            build_nonce(&FILE_ID, 0x0A0B0C0D, 0x01020304),
+            build_nonce(&FILE_ID, 0x0A0B0C0E, 0x01020304),
+            "different chunks must never share a nonce"
+        );
+
+        let legacy = build_nonce_v1(&FILE_ID, 0x01020304);
+        assert_eq!(&legacy[..8], &FILE_ID[..8]);
+        assert_eq!(&legacy[8..], &[1, 2, 3, 4]);
 
         let aad = build_aad(&PREFIX, 0x01020304);
         assert_eq!(aad.len(), 32);
@@ -157,6 +241,10 @@ mod tests {
         assert!(decrypt_chunk(&KEY, &fid2, &PREFIX, 3, &ct).is_err());
         // Different key.
         assert!(decrypt_chunk(&[0x0Bu8; 32], &FILE_ID, &PREFIX, 3, &ct).is_err());
+        // Moving a chunk to another file fails nonce+prefix checks.
+        let mut other_file = FILE_ID;
+        other_file[0] ^= 1;
+        assert!(decrypt_chunk(&KEY, &other_file, &PREFIX, 3, &ct).is_err());
         // Tamper seq -> nonce changes and tag fails.
         let mut bad = ct.clone();
         bad[0] ^= 1;

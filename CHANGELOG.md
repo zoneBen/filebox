@@ -2,10 +2,12 @@
 
 All notable changes to FileBox are documented here. Format follows Keep a Changelog; versions use semantic versioning.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-23
 
 ### Added
 
+- **Security (0.2.0)**: file ciphertext format **v2** (`FBX2`) binds `chunk_index` into the AES-256-GCM nonce (`file_id[0..4] || chunk_index || fresh random u32 seq`), eliminating cross-chunk nonce collisions for large files; legacy `FBX1` files remain readable and are transparently re-encrypted/upgraded to v2 under a fresh `file_id` on their first write. New golden vectors in `fixtures/format_vectors/v2.json` plus v1 compatibility tests.
+- **Security (0.2.0)**: new vault passwords and recovery passphrases require 8–1024 characters (legacy short passwords still unlock existing vaults); Argon2id KDF limits tightened to `m <= 1 GiB, t <= 16, p <= 16` in core and advanced UI; sync account credentials on Windows now use the OS Credential Manager (`filebox.sync`) with automatic migration from `credentials.json` (fallback file retained for Unix/test homes); stronger high-risk warning/double confirmation for unprotected `.fbkey` exports.
 - Sync reliability and quota controls: reusable **sync accounts** shared by multiple targets (per-target root/direction/interval/quota/exclude/delete options remain independent; legacy inline target configs and credentials migrate automatically); stronger exponential retry for transfers plus automatic worker backoff retry of failed rounds with persisted failed/deferred operations in `pending_ops`; configurable daily upload quota per target (MB/GB, 0 unlimited) persisted per UTC day with deferred uploads resumed after midnight and shown in the Sync tab.
 - Sync targets now support **WebDAV, FTP and SFTP** (OpenList backend removed) with per-target **sync direction**: bidirectional, upload-only (local → cloud) or download-only (cloud → local). One-way modes include opt-in deletion flags (`delete_remote_missing_local`, `delete_local_missing_remote`), both off by default to preserve unmatched files.
 - Vault usage: `vault.usage` / `GET /api/vaults/{id}/usage` reports encrypted storage bytes and file count; shown on the vault list and overview tab.

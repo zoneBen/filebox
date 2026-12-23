@@ -37,6 +37,10 @@ export function ChangePasswordForm({ vault }: ChangePasswordFormProps) {
       setError(t("fields.passwordTooShort"));
       return;
     }
+    if (newPassword.length > 1024) {
+      setError(t("fields.passwordTooLong"));
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setError(t("fields.passwordsMismatch"));
       return;

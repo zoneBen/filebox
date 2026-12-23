@@ -39,6 +39,7 @@ rustix = { version = "1", features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
 filebox-mount-win = { path = "../filebox-mount-win" }
+keyring = { version = "3.6", default-features = false, features = ["windows-native"] }
 
 [dev-dependencies]
 axum.workspace = true

@@ -35,6 +35,33 @@ impl Default for CreateOptions {
     }
 }
 
+/// Minimum length for new vault passwords / recovery passphrases.
+pub const MIN_NEW_PASSWORD_CHARS: usize = 8;
+/// Maximum byte length accepted for a new password/passphrase.
+pub const MAX_NEW_PASSWORD_BYTES: usize = 1024;
+
+fn validate_new_password(password: &str) -> Result<()> {
+    if password.is_empty() {
+        return Err(Error::InvalidArgument("password must not be empty"));
+    }
+    if password.chars().count() < MIN_NEW_PASSWORD_CHARS {
+        return Err(Error::InvalidArgument(
+            "password must be at least 8 characters",
+        ));
+    }
+    if password.len() > MAX_NEW_PASSWORD_BYTES {
+        return Err(Error::InvalidArgument(
+            "password must be at most 1024 bytes",
+        ));
+    }
+    if password.chars().all(char::is_whitespace) {
+        return Err(Error::InvalidArgument(
+            "password must not consist only of whitespace",
+        ));
+    }
+    Ok(())
+}
+
 /// Result of writing a recovery key file.
 #[derive(Debug, Clone)]
 pub struct ExportOutcome {
@@ -50,9 +77,7 @@ pub struct VaultManager;
 impl VaultManager {
     /// Create a brand-new vault at `root` and return an unlocked session.
     pub fn create(root: &Path, password: &str, options: CreateOptions) -> Result<VaultSession> {
-        if password.is_empty() {
-            return Err(Error::InvalidArgument("password must not be empty"));
-        }
+        validate_new_password(password)?;
         validate_options(&options)?;
 
         let config_path = VaultConfig::config_path(root);
@@ -121,9 +146,7 @@ impl VaultManager {
     /// Re-wrap the master key with a new password. Ciphertext files are not
     /// re-encrypted; only `vault.json` is atomically replaced.
     pub fn change_password(root: &Path, old_password: &str, new_password: &str) -> Result<()> {
-        if new_password.is_empty() {
-            return Err(Error::InvalidArgument("password must not be empty"));
-        }
+        validate_new_password(new_password)?;
         let session = Self::unlock(root, old_password)?;
         let old_kdf = &session.config().kdf;
         let new_kdf =
@@ -193,9 +216,7 @@ impl VaultManager {
         new_password: &str,
         options: CreateOptions,
     ) -> Result<VaultSession> {
-        if new_password.is_empty() {
-            return Err(Error::InvalidArgument("password must not be empty"));
-        }
+        validate_new_password(new_password)?;
         validate_options(&options)?;
         let ImportedKey {
             vault_id: raw_vault_id,
@@ -347,7 +368,7 @@ mod tests {
     fn create_unlock_lock_and_files() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "pass-1", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "test-pass-1", fast_options()).unwrap();
         let vault_id = session.vault_id();
         assert_eq!(session.root(), root.as_path());
         assert!(VaultConfig::config_path(&root).exists());
@@ -361,7 +382,7 @@ mod tests {
 
         VaultManager::lock(session);
 
-        let unlocked = VaultManager::unlock(&root, "pass-1").unwrap();
+        let unlocked = VaultManager::unlock(&root, "test-pass-1").unwrap();
         assert_eq!(unlocked.vault_id(), vault_id);
         assert_eq!(unlocked.root(), root.as_path());
     }
@@ -370,9 +391,9 @@ mod tests {
     fn create_rejects_existing_vault_and_bad_inputs() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let _ = VaultManager::create(&root, "pass", fast_options()).unwrap();
+        let _ = VaultManager::create(&root, "test-pass", fast_options()).unwrap();
         assert!(matches!(
-            VaultManager::create(&root, "pass", fast_options()),
+            VaultManager::create(&root, "test-pass", fast_options()),
             Err(Error::VaultAlreadyExists)
         ));
 
@@ -381,7 +402,7 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         fs::write(other.join(".filebox-dir"), [0u8; 40]).unwrap();
         assert!(matches!(
-            VaultManager::create(&other, "pass", fast_options()),
+            VaultManager::create(&other, "test-pass", fast_options()),
             Err(Error::VaultAlreadyExists)
         ));
 
@@ -393,13 +414,13 @@ mod tests {
         let mut bad = fast_options();
         bad.chunk_size = 8192;
         assert!(matches!(
-            VaultManager::create(&fresh, "pass", bad),
+            VaultManager::create(&fresh, "test-pass", bad),
             Err(Error::InvalidConfig(_))
         ));
         let file = tmp.path().join("afile");
         fs::write(&file, b"x").unwrap();
         assert!(matches!(
-            VaultManager::create(&file, "pass", fast_options()),
+            VaultManager::create(&file, "test-pass", fast_options()),
             Err(Error::InvalidArgument(_))
         ));
     }
@@ -408,7 +429,7 @@ mod tests {
     fn unlock_rejects_wrong_password_and_tampering() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let _ = VaultManager::create(&root, "correct", fast_options()).unwrap();
+        let _ = VaultManager::create(&root, "correct-pass", fast_options()).unwrap();
 
         assert!(matches!(
             VaultManager::unlock(&root, "wrong"),
@@ -425,24 +446,24 @@ mod tests {
         meta[10] ^= 1;
         fs::write(&meta_path, &meta).unwrap();
         assert!(matches!(
-            VaultManager::unlock(&root, "correct"),
+            VaultManager::unlock(&root, "correct-pass"),
             Err(Error::InvalidPasswordOrCorruptConfig)
         ));
         meta[10] ^= 1;
         fs::write(&meta_path, &meta).unwrap();
-        assert!(VaultManager::unlock(&root, "correct").is_ok());
+        assert!(VaultManager::unlock(&root, "correct-pass").is_ok());
 
         // Missing dir metadata.
         fs::remove_file(&meta_path).unwrap();
         assert!(matches!(
-            VaultManager::unlock(&root, "correct"),
+            VaultManager::unlock(&root, "correct-pass"),
             Err(Error::InvalidPasswordOrCorruptConfig)
         ));
 
         // Malformed config JSON is a config error.
         fs::write(VaultConfig::config_path(&root), b"{not json").unwrap();
         assert!(matches!(
-            VaultManager::unlock(&root, "correct"),
+            VaultManager::unlock(&root, "correct-pass"),
             Err(Error::InvalidConfig(_))
         ));
 
@@ -458,7 +479,7 @@ mod tests {
     fn change_password_rewraps_master_key() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "old-pass", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "old-pass-word", fast_options()).unwrap();
         let original_meta = fs::read(VaultConfig::root_dir_meta_path(&root)).unwrap();
         let export_path = tmp.path().join("before.fbkey");
         VaultManager::export_key(&session, &export_path, KeyProtection::None, None).unwrap();
@@ -466,20 +487,20 @@ mod tests {
         drop(session);
 
         assert!(matches!(
-            VaultManager::change_password(&root, "wrong", "new-pass"),
+            VaultManager::change_password(&root, "wrong", "new-pass-word"),
             Err(Error::InvalidPasswordOrCorruptConfig)
         ));
         assert!(matches!(
-            VaultManager::change_password(&root, "old-pass", ""),
+            VaultManager::change_password(&root, "old-pass-word", ""),
             Err(Error::InvalidArgument(_))
         ));
 
-        VaultManager::change_password(&root, "old-pass", "new-pass").unwrap();
+        VaultManager::change_password(&root, "old-pass-word", "new-pass-word").unwrap();
         assert!(matches!(
-            VaultManager::unlock(&root, "old-pass"),
+            VaultManager::unlock(&root, "old-pass-word"),
             Err(Error::InvalidPasswordOrCorruptConfig)
         ));
-        let unlocked = VaultManager::unlock(&root, "new-pass").unwrap();
+        let unlocked = VaultManager::unlock(&root, "new-pass-word").unwrap();
         // Root dir metadata unchanged, master key unchanged (same exported checksum).
         assert_eq!(
             fs::read(VaultConfig::root_dir_meta_path(&root)).unwrap(),
@@ -498,7 +519,7 @@ mod tests {
     fn export_import_into_fresh_directory() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "pass-a", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "test-pass-a", fast_options()).unwrap();
         let vault_id = session.vault_id();
         let export_path = tmp.path().join("recovery.fbkey");
 
@@ -516,7 +537,7 @@ mod tests {
 
         // Export file must not be an unencrypted leak when protected.
         let json = fs::read_to_string(&export_path).unwrap();
-        assert!(!json.contains("pass-a"));
+        assert!(!json.contains("test-pass-a"));
         assert!(parse_key(&json, Some("recovery-pass")).is_ok());
 
         // Wrong passphrase rejected.
@@ -526,7 +547,7 @@ mod tests {
                 &target,
                 &export_path,
                 Some("wrong-pass"),
-                "new-pass",
+                "new-pass-word",
                 fast_options()
             ),
             Err(Error::KeyFileDecryptFailed)
@@ -538,7 +559,7 @@ mod tests {
             &target,
             &export_path,
             Some("recovery-pass"),
-            "new-pass",
+            "new-pass-word",
             fast_options(),
         )
         .unwrap();
@@ -552,8 +573,8 @@ mod tests {
         );
 
         // Wrong new password fails; correct new password unlocks.
-        assert!(VaultManager::unlock(&target, "pass-a").is_err());
-        let unlocked = VaultManager::unlock(&target, "new-pass").unwrap();
+        assert!(VaultManager::unlock(&target, "test-pass-a").is_err());
+        let unlocked = VaultManager::unlock(&target, "new-pass-word").unwrap();
         assert_eq!(unlocked.vault_id(), vault_id);
     }
 
@@ -561,7 +582,7 @@ mod tests {
     fn export_none_and_import_roundtrip() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "pass-a", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "test-pass-a", fast_options()).unwrap();
         let export_path = tmp.path().join("plain.fbkey");
         VaultManager::export_key(&session, &export_path, KeyProtection::None, None).unwrap();
         let json = fs::read_to_string(&export_path).unwrap();
@@ -591,20 +612,25 @@ mod tests {
     fn import_into_existing_vault_matching_id_resets_password() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "old-pass", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "old-pass-word", fast_options()).unwrap();
         let vault_id = session.vault_id();
         let master_copy = *session.master_key().expose();
         let export_path = tmp.path().join("key.fbkey");
         VaultManager::export_key(&session, &export_path, KeyProtection::None, None).unwrap();
         drop(session);
 
-        let imported =
-            VaultManager::import_key_file(&root, &export_path, None, "reset-pass", fast_options())
-                .unwrap();
+        let imported = VaultManager::import_key_file(
+            &root,
+            &export_path,
+            None,
+            "reset-pass-word",
+            fast_options(),
+        )
+        .unwrap();
         assert_eq!(imported.vault_id(), vault_id);
         assert_eq!(imported.master_key().expose(), &master_copy);
-        assert!(VaultManager::unlock(&root, "old-pass").is_err());
-        assert!(VaultManager::unlock(&root, "reset-pass").is_ok());
+        assert!(VaultManager::unlock(&root, "old-pass-word").is_err());
+        assert!(VaultManager::unlock(&root, "reset-pass-word").is_ok());
     }
 
     #[test]
@@ -612,51 +638,68 @@ mod tests {
         let tmp = new_root();
         let root_a = tmp.path().join("a");
         let root_b = tmp.path().join("b");
-        let session_a = VaultManager::create(&root_a, "pa", fast_options()).unwrap();
-        let _session_b = VaultManager::create(&root_b, "pb", fast_options()).unwrap();
+        let session_a = VaultManager::create(&root_a, "pass-word-a", fast_options()).unwrap();
+        let _session_b = VaultManager::create(&root_b, "pass-word-b", fast_options()).unwrap();
         let key_path = tmp.path().join("key-a.fbkey");
         VaultManager::export_key(&session_a, &key_path, KeyProtection::None, None).unwrap();
 
         // Existing vault B with different vault_id.
         assert!(matches!(
-            VaultManager::import_key_file(&root_b, &key_path, None, "new", fast_options()),
+            VaultManager::import_key_file(
+                &root_b,
+                &key_path,
+                None,
+                "new-pass-word",
+                fast_options()
+            ),
             Err(Error::KeyFileVaultMismatch)
         ));
         // Root B still unlockable with its original password.
-        assert!(VaultManager::unlock(&root_b, "pb").is_ok());
+        assert!(VaultManager::unlock(&root_b, "pass-word-b").is_ok());
 
         // Existing encrypted tree without vault.json but with mismatched key.
         let root_c = tmp.path().join("c");
-        let session_c = VaultManager::create(&root_c, "pc", fast_options()).unwrap();
+        let session_c = VaultManager::create(&root_c, "pass-word-c", fast_options()).unwrap();
         let key_c_path = tmp.path().join("key-c.fbkey");
         VaultManager::export_key(&session_c, &key_c_path, KeyProtection::None, None).unwrap();
         let vault_c_id = session_c.vault_id();
         drop(session_c);
         fs::remove_file(VaultConfig::config_path(&root_c)).unwrap();
         assert!(matches!(
-            VaultManager::import_key_file(&root_c, &key_path, None, "new", fast_options()),
+            VaultManager::import_key_file(
+                &root_c,
+                &key_path,
+                None,
+                "new-pass-word",
+                fast_options()
+            ),
             Err(Error::KeyFileVaultMismatch)
         ));
 
         // Existing encrypted tree without vault.json and with matching key.
         let before_meta = fs::read(VaultConfig::root_dir_meta_path(&root_c)).unwrap();
-        let imported =
-            VaultManager::import_key_file(&root_c, &key_c_path, None, "new-pc", fast_options())
-                .unwrap();
+        let imported = VaultManager::import_key_file(
+            &root_c,
+            &key_c_path,
+            None,
+            "new-pc-word",
+            fast_options(),
+        )
+        .unwrap();
         assert_eq!(imported.vault_id(), vault_c_id);
         assert_eq!(
             fs::read(VaultConfig::root_dir_meta_path(&root_c)).unwrap(),
             before_meta
         );
-        assert!(VaultManager::unlock(&root_c, "new-pc").is_ok());
-        assert!(VaultManager::unlock(&root_c, "pc").is_err());
+        assert!(VaultManager::unlock(&root_c, "new-pc-word").is_ok());
+        assert!(VaultManager::unlock(&root_c, "pass-word-c").is_err());
     }
 
     #[test]
     fn import_rejects_non_empty_fresh_directory_and_bad_passwords() {
         let tmp = new_root();
         let source = tmp.path().join("source");
-        let session = VaultManager::create(&source, "pass", fast_options()).unwrap();
+        let session = VaultManager::create(&source, "test-pass", fast_options()).unwrap();
         let key_path = tmp.path().join("key.fbkey");
         VaultManager::export_key(&session, &key_path, KeyProtection::None, None).unwrap();
 
@@ -664,7 +707,13 @@ mod tests {
         fs::create_dir_all(&non_empty).unwrap();
         fs::write(non_empty.join("random.txt"), b"data").unwrap();
         assert!(matches!(
-            VaultManager::import_key_file(&non_empty, &key_path, None, "new", fast_options()),
+            VaultManager::import_key_file(
+                &non_empty,
+                &key_path,
+                None,
+                "new-pass-word",
+                fast_options()
+            ),
             Err(Error::InvalidConfig(_))
         ));
         assert!(matches!(
@@ -682,7 +731,8 @@ mod tests {
         let empty = tmp.path().join("empty");
         fs::create_dir_all(&empty).unwrap();
         let imported =
-            VaultManager::import_key_file(&empty, &key_path, None, "new", fast_options()).unwrap();
+            VaultManager::import_key_file(&empty, &key_path, None, "new-pass-word", fast_options())
+                .unwrap();
         assert_eq!(imported.vault_id(), session.vault_id());
     }
 
@@ -690,7 +740,7 @@ mod tests {
     fn export_file_is_valid_key_json() {
         let tmp = new_root();
         let root = tmp.path().join("vault");
-        let session = VaultManager::create(&root, "pass", fast_options()).unwrap();
+        let session = VaultManager::create(&root, "test-pass", fast_options()).unwrap();
         let path = tmp.path().join("out.fbkey");
         let outcome = VaultManager::export_key(&session, &path, KeyProtection::None, None).unwrap();
         let json = fs::read_to_string(&path).unwrap();
@@ -712,11 +762,20 @@ mod tests {
             &master,
             &[1u8; 16],
             KeyProtection::Passphrase,
-            Some("pw"),
+            Some("passphrase-pw"),
             Some(KdfParams::from_salt(64, 1, 1, [0u8; 16])),
             "2026-12-22T08:00:00Z",
         )
         .unwrap();
-        assert!(parse_key(&json, Some("pw")).is_ok());
+        assert!(parse_key(&json, Some("passphrase-pw")).is_ok());
+    }
+
+    #[test]
+    fn rejects_weak_new_passwords() {
+        assert!(validate_new_password("").is_err());
+        assert!(validate_new_password("short").is_err());
+        assert!(validate_new_password("        ").is_err());
+        assert!(validate_new_password(&"x".repeat(1025)).is_err());
+        assert!(validate_new_password("new-password").is_ok());
     }
 }

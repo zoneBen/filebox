@@ -79,7 +79,7 @@ pub fn find_cipher_file(root: &Path) -> PathBuf {
         };
         if meta.is_file() && meta.len() >= 4 {
             let bytes = std::fs::read(&path).unwrap_or_default();
-            if bytes.starts_with(b"FBX1") {
+            if bytes.starts_with(b"FBX1") || bytes.starts_with(b"FBX2") {
                 found.push(path);
             }
         }
@@ -97,7 +97,7 @@ pub fn find_cipher_files(root: &Path) -> Vec<PathBuf> {
                 .map(|m| m.is_file() && m.len() >= 4)
                 .unwrap_or(false)
                 && std::fs::read(path)
-                    .map(|b| b.starts_with(b"FBX1"))
+                    .map(|b| b.starts_with(b"FBX1") || b.starts_with(b"FBX2"))
                     .unwrap_or(false)
         })
         .collect()

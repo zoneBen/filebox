@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "aes-siv",
@@ -1077,7 +1077,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "filebox-core",
  "filebox-ipc",
@@ -1093,7 +1093,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-ipc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "filebox-core",
  "rustix",

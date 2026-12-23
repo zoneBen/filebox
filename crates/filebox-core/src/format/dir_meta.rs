@@ -4,7 +4,7 @@ use rand::rngs::OsRng;
 use rand::RngCore;
 
 use crate::constants::{
-    DIR_MAGIC, DIR_META_LEN, DIR_META_PREFIX_LEN, FORMAT_VERSION, KEY_LEN, MAC_LEN,
+    DIR_FORMAT_VERSION, DIR_MAGIC, DIR_META_LEN, DIR_META_PREFIX_LEN, KEY_LEN, MAC_LEN,
 };
 use crate::crypto::mac::{hmac_sha256_16, verify_mac_16};
 use crate::error::{Error, Result};
@@ -34,7 +34,7 @@ pub fn random_dir_id() -> [u8; 16] {
 pub fn encode_dir_meta(mac_key: &[u8; KEY_LEN], dir_id: &[u8; 16]) -> [u8; DIR_META_LEN] {
     let mut out = [0u8; DIR_META_LEN];
     out[..4].copy_from_slice(&DIR_MAGIC);
-    out[4] = FORMAT_VERSION;
+    out[4] = DIR_FORMAT_VERSION;
     out[5] = 0; // flags
     out[6] = 0; // reserved
     out[7] = 0;
@@ -58,7 +58,7 @@ pub fn parse_dir_meta(mac_key: &[u8; KEY_LEN], bytes: &[u8]) -> Result<DirMeta> 
     if bytes[..4] != DIR_MAGIC {
         return Err(Error::CorruptFile("invalid directory metadata magic"));
     }
-    if bytes[4] != FORMAT_VERSION {
+    if bytes[4] != DIR_FORMAT_VERSION {
         return Err(Error::CorruptFile("unsupported directory metadata version"));
     }
     if bytes[5] != 0 {

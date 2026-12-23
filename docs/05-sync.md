@@ -274,7 +274,7 @@ username = "backup"
 # 密码存凭据文件/keyring
 ```
 
-凭据存储：WebDAV/FTP/SFTP 密码当前保存在权限 0600 的 `credentials.json`（系统 keyring 接入留待后续加固）；GUI 表单仅显示“已保存/未保存”。
+凭据存储：Windows 上同步账户密码保存在系统 Credential Manager（`filebox.sync`），可在 `config/credentials.json`（0600）仅保留空占位；其余平台/无 keyring 环境回退到 0600 的 `credentials.json`。GUI 表单仅显示“已保存/未保存”。
 
 ## 11. 测试要点
 

@@ -244,6 +244,79 @@ impl CredentialsFile {
     }
 }
 
+const KEYRING_SERVICE: &str = "filebox.sync";
+
+/// Whether sync account credentials should be stored in the OS credential
+/// manager instead of the fallback `credentials.json` file.
+///
+/// Test/temporary homes stay on the isolated file fallback so automated tests
+/// never touch the real user keyring; production Windows installs use the
+/// Windows Credential Manager. Unix services without an unlocked session use
+/// the 0600 fallback file.
+fn keyring_enabled(paths: &AppPaths) -> bool {
+    if let Ok(value) = std::env::var("FILEBOX_KEYRING") {
+        if value == "0" || value.eq_ignore_ascii_case("false") {
+            return false;
+        }
+        if value == "1" || value.eq_ignore_ascii_case("true") {
+            return cfg!(windows);
+        }
+    }
+    if !cfg!(windows) {
+        return false;
+    }
+    let root = paths.root();
+    let temp = std::env::temp_dir();
+    !root.starts_with(&temp)
+}
+
+#[cfg(windows)]
+fn keyring_entry(account_id: &str) -> Result<keyring::Entry, keyring::Error> {
+    keyring::Entry::new(KEYRING_SERVICE, account_id)
+}
+
+#[cfg(windows)]
+fn keyring_read(account_id: &str) -> Result<Option<Value>, String> {
+    match keyring_entry(account_id).and_then(|entry| entry.get_password()) {
+        Ok(text) => serde_json::from_str(&text)
+            .map(Some)
+            .map_err(|err| format!("keyring credential is malformed: {err}")),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(err) => Err(format!("keyring read failed: {err}")),
+    }
+}
+
+#[cfg(windows)]
+fn keyring_write(account_id: &str, secret: &Value) -> Result<(), String> {
+    let text = serde_json::to_string(secret).map_err(|err| err.to_string())?;
+    keyring_entry(account_id)
+        .and_then(|entry| entry.set_password(&text))
+        .map_err(|err| format!("keyring write failed: {err}"))
+}
+
+#[cfg(windows)]
+fn keyring_delete(account_id: &str) -> Result<(), String> {
+    match keyring_entry(account_id).and_then(|entry| entry.delete_credential()) {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(err) => Err(format!("keyring delete failed: {err}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn keyring_read(_account_id: &str) -> Result<Option<Value>, String> {
+    Ok(None)
+}
+
+#[cfg(not(windows))]
+fn keyring_write(_account_id: &str, _secret: &Value) -> Result<(), String> {
+    Err("system keyring is only enabled on Windows".to_string())
+}
+
+#[cfg(not(windows))]
+fn keyring_delete(_account_id: &str) -> Result<(), String> {
+    Ok(())
+}
+
 #[derive(Debug)]
 enum WorkerCommand {
     Run,
@@ -351,8 +424,49 @@ impl SyncManager {
         let mut targets = SyncTargetsFile::load_or_default(paths)?.targets;
         let mut accounts = SyncAccountsFile::load_or_default(paths)?.accounts;
         let mut credentials = CredentialsFile::load_or_default(paths)?.credentials;
-        let (changed_accounts, changed_targets, changed_credentials) =
+        let (changed_accounts, changed_targets, mut changed_credentials) =
             migrate_legacy_accounts(&mut accounts, &mut targets, &mut credentials);
+        if keyring_enabled(paths) {
+            let ids: std::collections::BTreeSet<String> = accounts
+                .iter()
+                .map(|account| account.id.clone())
+                .chain(credentials.keys().cloned())
+                .collect();
+            let mut keyring_ok = true;
+            for id in ids {
+                match keyring_read(&id) {
+                    Ok(Some(secret)) => {
+                        if credentials.get(&id) != Some(&secret) {
+                            credentials.insert(id, secret);
+                            changed_credentials = true;
+                        }
+                    }
+                    Ok(None) => {
+                        if let Some(secret) = credentials.get(&id).cloned() {
+                            if keyring_write(&id, &secret).is_err() {
+                                keyring_ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(error = %err, "sync credential keyring unavailable; using file fallback");
+                        keyring_ok = false;
+                        break;
+                    }
+                }
+            }
+            if keyring_ok {
+                // Secrets now live in the OS credential manager; remove them
+                // from the plaintext fallback file.
+                CredentialsFile {
+                    version: 1,
+                    credentials: HashMap::new(),
+                }
+                .save(paths)?;
+                changed_credentials = false;
+            }
+        }
         if changed_accounts {
             SyncAccountsFile {
                 version: 1,
@@ -402,6 +516,23 @@ impl SyncManager {
     }
 
     fn save_credentials(&self, paths: &AppPaths) -> Result<(), DaemonError> {
+        if keyring_enabled(paths) {
+            let mut all_stored = true;
+            for (account_id, secret) in &self.credentials {
+                if secret.is_object() && keyring_write(account_id, secret).is_err() {
+                    all_stored = false;
+                    break;
+                }
+            }
+            if all_stored {
+                return CredentialsFile {
+                    version: 1,
+                    credentials: HashMap::new(),
+                }
+                .save(paths);
+            }
+            tracing::warn!("system keyring unavailable; falling back to credentials.json");
+        }
         CredentialsFile {
             version: 1,
             credentials: self.credentials.clone(),
@@ -642,6 +773,9 @@ impl SyncManager {
             }
             let _ = self.save_accounts(paths);
             return Err(err);
+        }
+        if keyring_enabled(paths) {
+            let _ = keyring_delete(account_id);
         }
         Ok(())
     }

@@ -2,8 +2,8 @@
 
 use crate::constants::{
     CHUNK_OVERHEAD, DEFAULT_CHUNK_EXP, DEFAULT_CHUNK_SIZE, FILE_HEADER_LEN, FILE_MAGIC,
-    FORMAT_VERSION, FULL_CHUNK_CIPHERTEXT_LEN, HEADER_PREFIX_LEN, MAC_LEN, MAX_CHUNK_INDEX,
-    MAX_PLAINTEXT_SIZE, MIN_CHUNK_CIPHERTEXT_LEN,
+    FORMAT_VERSION, FULL_CHUNK_CIPHERTEXT_LEN, HEADER_PREFIX_LEN, LEGACY_FILE_MAGIC,
+    LEGACY_FORMAT_VERSION, MAC_LEN, MAX_CHUNK_INDEX, MAX_PLAINTEXT_SIZE, MIN_CHUNK_CIPHERTEXT_LEN,
 };
 use crate::crypto::mac::{hmac_sha256_16, verify_mac_16};
 use crate::error::{Error, Result};
@@ -14,6 +14,7 @@ pub struct FileHeader {
     prefix: [u8; HEADER_PREFIX_LEN],
     file_id: [u8; 16],
     chunk_exp: u8,
+    format_version: u8,
 }
 
 impl FileHeader {
@@ -31,20 +32,30 @@ impl FileHeader {
     pub fn chunk_exp(&self) -> u8 {
         self.chunk_exp
     }
+
+    /// Parsed file format version (1 legacy, 2 current).
+    pub fn format_version(&self) -> u8 {
+        self.format_version
+    }
 }
 
-/// Encode a 40-byte file header (prefix + truncated HMAC-SHA256).
-pub fn encode_header(
+fn encode_header_version(
+    version: u8,
     mac_key: &[u8; 32],
     file_id: &[u8; 16],
     chunk_exp: u8,
 ) -> Result<[u8; FILE_HEADER_LEN]> {
     if chunk_exp != DEFAULT_CHUNK_EXP {
-        return Err(Error::InvalidArgument("chunk_exp must be 12 in format v1"));
+        return Err(Error::InvalidArgument("chunk_exp must be 12"));
     }
+    let (magic, version_byte) = match version {
+        LEGACY_FORMAT_VERSION => (LEGACY_FILE_MAGIC, LEGACY_FORMAT_VERSION),
+        FORMAT_VERSION => (FILE_MAGIC, FORMAT_VERSION),
+        _ => return Err(Error::InvalidArgument("unsupported file format version")),
+    };
     let mut out = [0u8; FILE_HEADER_LEN];
-    out[..4].copy_from_slice(&FILE_MAGIC);
-    out[4] = FORMAT_VERSION;
+    out[..4].copy_from_slice(&magic);
+    out[4] = version_byte;
     out[5] = 0; // flags
     out[6] = chunk_exp;
     out[7] = 0; // reserved
@@ -54,17 +65,40 @@ pub fn encode_header(
     Ok(out)
 }
 
-/// Parse and authenticate a 40-byte file header.
+/// Encode a 40-byte current-format (v2) file header
+/// (prefix + truncated HMAC-SHA256).
+pub fn encode_header(
+    mac_key: &[u8; 32],
+    file_id: &[u8; 16],
+    chunk_exp: u8,
+) -> Result<[u8; FILE_HEADER_LEN]> {
+    encode_header_version(FORMAT_VERSION, mac_key, file_id, chunk_exp)
+}
+
+/// Encode a legacy v1 header (fixtures and backward-compatibility tests).
+pub fn encode_header_v1(
+    mac_key: &[u8; 32],
+    file_id: &[u8; 16],
+    chunk_exp: u8,
+) -> Result<[u8; FILE_HEADER_LEN]> {
+    encode_header_version(LEGACY_FORMAT_VERSION, mac_key, file_id, chunk_exp)
+}
+
+/// Parse and authenticate a 40-byte file header (accepts current v2 and
+/// legacy v1 headers so existing vault files remain readable/upgradable).
 pub fn parse_header(mac_key: &[u8; 32], bytes: &[u8]) -> Result<FileHeader> {
     if bytes.len() != FILE_HEADER_LEN {
         return Err(Error::CorruptFile("file header must be 40 bytes"));
     }
-    if bytes[..4] != FILE_MAGIC {
-        return Err(Error::CorruptFile("invalid file magic"));
-    }
-    if bytes[4] != FORMAT_VERSION {
+    let format_version = if bytes[..4] == FILE_MAGIC && bytes[4] == FORMAT_VERSION {
+        FORMAT_VERSION
+    } else if bytes[..4] == LEGACY_FILE_MAGIC && bytes[4] == LEGACY_FORMAT_VERSION {
+        LEGACY_FORMAT_VERSION
+    } else if bytes[..4] == FILE_MAGIC || bytes[..4] == LEGACY_FILE_MAGIC {
         return Err(Error::CorruptFile("unsupported file format version"));
-    }
+    } else {
+        return Err(Error::CorruptFile("invalid file magic"));
+    };
     if bytes[5] != 0 {
         return Err(Error::CorruptFile("unsupported file flags"));
     }
@@ -86,6 +120,7 @@ pub fn parse_header(mac_key: &[u8; 32], bytes: &[u8]) -> Result<FileHeader> {
         prefix,
         file_id,
         chunk_exp: bytes[6],
+        format_version,
     })
 }
 
@@ -169,8 +204,8 @@ mod tests {
     fn header_roundtrip_and_field_layout() {
         let bytes = encode_header(&MAC_KEY, &FILE_ID, DEFAULT_CHUNK_EXP).unwrap();
         assert_eq!(bytes.len(), 40);
-        assert_eq!(&bytes[..4], b"FBX1");
-        assert_eq!(bytes[4], 1);
+        assert_eq!(&bytes[..4], b"FBX2");
+        assert_eq!(bytes[4], 2);
         assert_eq!(bytes[5], 0);
         assert_eq!(bytes[6], 12);
         assert_eq!(bytes[7], 0);
@@ -180,7 +215,16 @@ mod tests {
         let parsed = parse_header(&MAC_KEY, &bytes).unwrap();
         assert_eq!(parsed.file_id(), &FILE_ID);
         assert_eq!(parsed.chunk_exp(), 12);
+        assert_eq!(parsed.format_version(), 2);
         assert_eq!(parsed.prefix(), &bytes[..24]);
+
+        // Legacy v1 headers remain parseable for backward compatibility.
+        let legacy = encode_header_v1(&MAC_KEY, &FILE_ID, DEFAULT_CHUNK_EXP).unwrap();
+        assert_eq!(&legacy[..4], b"FBX1");
+        assert_eq!(legacy[4], 1);
+        let parsed_legacy = parse_header(&MAC_KEY, &legacy).unwrap();
+        assert_eq!(parsed_legacy.format_version(), 1);
+        assert_eq!(parsed_legacy.file_id(), &FILE_ID);
     }
 
     #[test]
@@ -191,7 +235,7 @@ mod tests {
 
         let cases: [(usize, u8); 5] = [
             (0, b'X'), // magic
-            (4, 2),    // version
+            (4, 1),    // version mismatch for FBX2 magic
             (5, 1),    // flags
             (6, 13),   // chunk_exp
             (7, 1),    // reserved

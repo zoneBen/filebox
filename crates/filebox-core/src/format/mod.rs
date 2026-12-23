@@ -7,7 +7,10 @@ pub mod dir_meta;
 pub mod header;
 pub mod name;
 
-pub use chunk::{decrypt_chunk, encrypt_chunk, fresh_nonce_seq, validate_chunk_storage_len};
+pub use chunk::{
+    decrypt_chunk, decrypt_chunk_version, encrypt_chunk, encrypt_chunk_version, fresh_nonce_seq,
+    validate_chunk_storage_len,
+};
 pub use dir_meta::{encode_dir_meta, generate_dir_meta, parse_dir_meta, DirMeta};
 pub use header::{
     chunk_ciphertext_offset, ciphertext_size_from_plaintext_len, encode_header, parse_header,

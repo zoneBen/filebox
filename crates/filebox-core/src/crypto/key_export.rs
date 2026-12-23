@@ -149,6 +149,21 @@ pub fn export_key_with_kdf(
             if passphrase.is_empty() {
                 return Err(Error::InvalidArgument("passphrase must not be empty"));
             }
+            if passphrase.chars().count() < 8 {
+                return Err(Error::InvalidArgument(
+                    "passphrase must be at least 8 characters",
+                ));
+            }
+            if passphrase.len() > 1024 {
+                return Err(Error::InvalidArgument(
+                    "passphrase must be at most 1024 bytes",
+                ));
+            }
+            if passphrase.chars().all(char::is_whitespace) {
+                return Err(Error::InvalidArgument(
+                    "passphrase must not consist only of whitespace",
+                ));
+            }
             let kdf = kdf_override.unwrap_or_else(KdfParams::generate_default);
             kdf.validate()?;
             let kek = kdf.derive_kek(passphrase.as_bytes())?;
@@ -405,7 +420,7 @@ mod tests {
             &master,
             &vault_id(),
             KeyProtection::Passphrase,
-            Some("pw"),
+            Some("passphrase-pw"),
             Some(fast_kdf()),
             "2026-12-22T08:00:00Z",
         )
@@ -413,7 +428,10 @@ mod tests {
         let mut value: serde_json::Value = serde_json::from_str(&protected_json).unwrap();
         value["master_key"] = serde_json::Value::String(b64_encode(&[0u8; 32]));
         assert!(matches!(
-            import_key(&serde_json::to_string(&value).unwrap(), Some("pw")),
+            import_key(
+                &serde_json::to_string(&value).unwrap(),
+                Some("passphrase-pw")
+            ),
             Err(Error::InvalidKeyFile(_))
         ));
     }

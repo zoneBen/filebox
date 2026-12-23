@@ -31,7 +31,7 @@ fn create_write_read_roundtrip_and_ciphertext_layout() {
     // Ciphertext on disk is opaque, authentic-looking, and correctly sized.
     let cipher_path = find_cipher_file(&vault.root);
     let raw = std::fs::read(&cipher_path).unwrap();
-    assert!(raw.starts_with(b"FBX1"));
+    assert!(raw.starts_with(b"FBX2"));
     assert_eq!(raw.len() as u64, 65);
     assert!(!raw.windows(5).any(|w| w == b"hello"));
 

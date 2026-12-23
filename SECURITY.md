@@ -14,14 +14,14 @@ We aim to acknowledge reports within 72 hours. Please avoid accessing data that 
 
 ## Supported Versions
 
-Only the latest 0.1.x release receives security fixes during the initial release phase.
+Only the latest 0.2.x release receives security fixes during the initial release phase.
 
 ## Security Design Summary
 
 ### Cryptography & Key Handling
 
 - Master key: 256-bit OS CSPRNG; stored only encrypted by an Argon2id-derived KEK in `vault.json` (or imported from a `.fbkey` recovery key).
-- Subkeys derived with HKDF-SHA256 domain-separated per purpose; file content uses AES-256-GCM with per-chunk sequence nonces and header/index AAD; file names use AES-256-SIV with directory-id AD; headers and directory metadata authenticated with HMAC-SHA256 (truncated tag).
+- Subkeys derived with HKDF-SHA256 domain-separated per purpose; file content uses AES-256-GCM with format-v2 per-chunk nonces (`file_id prefix || chunk_index || fresh random seq`) and header/index AAD; legacy v1 files remain readable and are upgraded in place on first write; file names use AES-256-SIV with directory-id AD; headers and directory metadata authenticated with HMAC-SHA256 (truncated tag).
 - Secret key types (`MasterKey`, `Subkeys`, key derivation outputs, plaintext chunk buffers) are wrapped in `zeroize::Zeroizing` and never implement `Clone` / redacted `Debug`.
 - Memory limitation: passwords typed into the browser/CLI/daemon and serialized JSON-RPC frames exist in process memory as ordinary strings during a request. The daemon does not persist plaintext passwords; optionally "remember password" is not yet wired to a system keyring (see Known Limitations).
 
@@ -49,11 +49,13 @@ Only the latest 0.1.x release receives security fixes during the initial release
 
 ## Known Limitations & Hardening Notes
 
-- **System keyring**: credentials for sync targets currently fall back to `<data>/credentials.json` (0600 on Unix). System keyring/credential manager integration is tracked for post-0.1 hardening; protect this file and prefer dedicated low-privilege accounts.
+- **System keyring**: sync account credentials use Windows Credential Manager (`filebox.sync`) on Windows installs; Unix/non-keyring environments fall back to `<data>/credentials.json` (0600). Protect any fallback file and prefer dedicated low-privilege accounts. Legacy `credentials.json` entries migrate into the keyring and are cleared from the file on Windows.
+- **New password policy**: new vault passwords/recovery passphrases require at least 8 characters and at most 1024 bytes (legacy short passwords still unlock existing vaults); Argon2id parameters are capped at m=1 GiB, t=16, p=16 (default 64 MiB, t=3, p=1).
+- **Metadata / truncation**: ciphertext lengths leak approximate plaintext size and mtimes are not hidden; whole-file truncation at chunk boundaries is not fully detectable in the self-contained file format (documented boundary; sync baselines help detect divergence).
 - **Plaintext memory**: Rust `String` values for passwords in request parameters are not guaranteed to be wiped immediately; master keys and cryptographic buffers are zeroized.
 - **Token file recovery**: anyone who can read `config/web.token` (or run `fileboxctl web-token` as an authorized user) can log in to the local Web UI; keep the `filebox` account and group membership restricted.
 - **HTTP sync**: plain HTTP is refused for non-loopback hosts unless `allow_insecure_http` is explicitly set; use HTTPS with valid certificates in production.
-- **Unprotected recovery key**: exporting `.fbkey` with protection `none` stores raw master key material in the file; the UI requires explicit risk acknowledgement, and users must protect it offline.
+- **Unprotected recovery key**: exporting `.fbkey` with protection `none` stores raw master key material in the file; the UI shows a high-risk warning and requires explicit risk acknowledgement (`confirm_insecure` on the daemon API), and users must protect it offline.
 - **Untrusted remote server**: a malicious WebDAV/FTP/SFTP server can delete/corrupt/rollback ciphertext causing availability loss or conflicts; content confidentiality and integrity remain protected by authenticated encryption, but no remote consistency guarantees are assumed.
 - **Mount driver**: FUSE/Dokan run with their normal kernel/user-mode trust assumptions; a compromised local process running as the same user can access mounted plaintext.
 

@@ -1,4 +1,4 @@
-# 03 加密格式规范（自定义格式 v1）
+# 03 加密格式规范（自定义格式 v2，兼容读取 v1）
 
 本文档定义 FileBox 密文格式，是实现的唯一权威规范。所有多字节整数均为**大端序**（网络字节序），除非特别注明。
 
@@ -6,7 +6,7 @@
 
 | 用途 | 算法 | 说明 |
 |------|------|------|
-| 密码 KDF | Argon2id | 默认 m=64 MiB, t=3, p=1；参数写入 vault.json 可调 |
+| 密码 KDF | Argon2id | 默认 m=64 MiB, t=3, p=1；参数写入 vault.json 可调（上限 m=1 GiB, t=16, p=16） |
 | 主密钥包装 | AES-256-GCM | 12B 随机 nonce，16B tag，AAD = vault_id 原始 16 字节 |
 | 子密钥派生 | HKDF-SHA256 | salt = vault_id 字节，expand info 区分用途 |
 | 文件内容加密 | AES-256-GCM | 每 chunk 独立 nonce + AAD；16B tag |
@@ -129,15 +129,15 @@ plaintext  = AES-256-SIV-Decrypt(name_key, ad=dir_id, raw_cipher)  // 认证失�
 
 | 偏移 | 长度 | 字段 | 说明 |
 |-----|------|------|------|
-| 0 | 4 | magic | ASCII `"FBX1"` |
-| 4 | 1 | version | `0x01` |
+| 0 | 4 | magic | ASCII `"FBX2"`（当前 v2；旧文件 `"FBX1"` 仅兼容读取并在首次写入时升级） |
+| 4 | 1 | version | `0x02`（v2；旧文件 `0x01`） |
 | 5 | 1 | flags | bit0=0 保留（全 0） |
 | 6 | 1 | chunk_exp | 默认 `12`（chunk=4096）；必须等于 vault 配置 |
 | 7 | 1 | reserved | 0 |
 | 8 | 16 | file_id | CSPRNG 随机文件 ID |
 | 24 | 16 | header_mac | `HMAC-SHA256(mac_key, bytes[0..24])[0..16]` |
 
-打开文件必须先校验 magic、version、chunk_exp 与 `header_mac`；任一失败 → `Error::CorruptFile`（挂载层 `EIO`）。空文件仅包含 40 字节头。
+打开文件必须先校验 magic、version、chunk_exp 与 `header_mac`；任一失败 → `Error::CorruptFile`（挂载层 `EIO`）。空文件仅包含 40 字节头。v2 解析同样接受 `FBX1`/version `0x01` 的 v1 文件用于读取；对 v1 文件首次写入时会在原偏移原地重写所有 chunk（新随机 file_id、新 nonce、新 header）并最后写入 `FBX2` 头，完成升级。目录元数据（`FBD1`/version 1）与 vault 配置格式未改变。
 
 ### 5.2 分块布局
 
@@ -147,12 +147,12 @@ plaintext  = AES-256-SIV-Decrypt(name_key, ad=dir_id, raw_cipher)  // 认证失�
 ```
 
 - `chunk_size = 1 << chunk_exp` = 4096（明文每块最多 4096 字节）。
-- 密文膨胀：每 chunk 24 字节（4B seq + 16B tag）+ 文件头 40B；无填充。
+- 密文膨胀：每 chunk 20 字节（4B seq + 16B tag）+ 文件头 40B；无填充。
 - 非末尾 chunk 必须恰好为完整 4096 字节明文；末尾 chunk 为 1..=4096 字节。
 
 ### 5.3 密文 chunk 布局与 Nonce
 
-AES-GCM 要求同一密钥下 nonce 绝不重复用于不同明文；文件可被反复随机重写，因此每个 chunk 携带独立的随机 `nonce_seq`，每次重写该块都生成新值。
+AES-GCM 要求同一密钥下 nonce 绝不重复用于不同明文；文件可被反复随机重写，因此每个 chunk 携带随机 `nonce_seq`，每次重写该块都生成新值；v2 的 nonce 同时绑定 `chunk_index`，使同一文件不同块的 nonce 确定性不同，消除了大文件跨块随机碰撞。
 
 | 偏移 | 长度 | 字段 |
 |-----|------|------|
@@ -160,13 +160,13 @@ AES-GCM 要求同一密钥下 nonce 绝不重复用于不同明文；文件可�
 | 4 | plen | ciphertext（plen = 明文长度） |
 | 4+plen | 16 | GCM tag |
 
-- `nonce = file_id[0..8] || nonce_seq.to_be_bytes()`（12 字节）
-- `aad = header[0..24] || (chunk_index as u64).to_be_bytes()`（32 字节）
+- **v2 nonce（12 字节）**：`file_id[0..4] || chunk_index.to_be_bytes() || nonce_seq.to_be_bytes()`
+- **v1 legacy nonce（仅兼容读取/升级，12 字节）**：`file_id[0..8] || nonce_seq.to_be_bytes()`；v1 与大文件多块同时写入时 32 位随机 seq 存在生日碰撞风险，故已废弃写入；升级时重新生成 file_id 并全部按 v2 重加密。
+- `aad = header[0..24] || (chunk_index as u64).to_be_bytes()`（32 字节，含 magic/version 等头前缀，v1/v2 域分离）
 - 非末尾 chunk 的 plen 固定 4096 → 密文块大小 `4 + 4096 + 16 = 4116`；末尾块大小 `4 + plen + 16`，`plen ∈ [1, 4096]`，即末尾块大小 ∈ `[21, 4116]`。
 - 空文件：密文大小 = 40（仅文件头，无 chunk）。
 - 单文件上限：chunk_index 0..2^32-1 ≈ 16 TiB；超出拒绝写入（`EFBIG`）。
-- `file_id` 与 `nonce_seq` 均由 CSPRNG 生成；同一文件内 32 位随机 seq 重复概率在可接受范围内，实现上保证新值不等于旧值。
-- 单文件上限：chunk_index 0..2^32-1。
+- `file_id` 与 `nonce_seq` 均由 CSPRNG 生成；同一块重写时保证新 `nonce_seq` 不等于旧值。
 
 **明文大小计算**（给定密文文件总长 `ct_len`）：
 
@@ -216,11 +216,11 @@ else:
 ```
 
 - `checksum = base64url(SHA-256("filebox-key\0" || version || vault_id_bytes || master_key_bytes)[0..16])`
-- 推荐 `protection = "passphrase"`（独立恢复口令，Argon2id + AES-GCM 包装主密钥）；`none` 仅作为用户明确选择的无口令备份，导出时强警告。
+- 推荐 `protection = "passphrase"`（独立恢复口令至少 8 字符、最多 1024 字节，Argon2id + AES-GCM 包装主密钥）；`none` 仅作为用户明确选择的无口令备份，前端显示高危告警并要求勾选风险确认，后端要求 `confirm_insecure: true`。
 - 导入校验 checksum 与 vault_id；导入后由用户设置新 vault 密码（重新包装主密钥）。
 
 ## 7. 测试向量与合规检查
 
 - 单元测试覆盖：头/MAC、AAD、nonce 构造、文件名 SIV 往返与篡改、dir 元数据、空文件、单块/跨块/截断、非对齐大小计算、超长名称、错误密文长度。
-- 固定测试向量（固定密钥/随机种子）写入 `fixtures/format_vectors/`，防止格式无意变更；任何格式改动必须升级版本号并补充迁移策略。
+- 固定测试向量（固定密钥/随机种子）写入 `fixtures/format_vectors/v2.json`，同时保留 `v1.json` 验证旧格式兼容读取；任何格式改动必须升级版本号并补充迁移策略。
 - 属性测试：任意 `(offset, len, data)` 写入序列后的读回一致；随机块顺序读取一致；篡改任意字节解密必失败。

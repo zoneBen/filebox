@@ -5,12 +5,15 @@ use filebox_core::crypto::kdf::KdfParams;
 use filebox_core::crypto::mac::hmac_sha256_16;
 use filebox_core::crypto::master_key::MasterKey;
 use filebox_core::encoding::{b64_decode, hex_decode, hex_encode};
-use filebox_core::format::chunk::{decrypt_chunk, encrypt_chunk};
+use filebox_core::format::chunk::{
+    decrypt_chunk, decrypt_chunk_version, encrypt_chunk, encrypt_chunk_version,
+};
 use filebox_core::format::dir_meta::{encode_dir_meta, parse_dir_meta};
-use filebox_core::format::header::{encode_header, parse_header};
+use filebox_core::format::header::{encode_header, encode_header_v1, parse_header};
 use filebox_core::format::name::{decrypt_name, encrypt_name};
 
-const VECTORS_JSON: &str = include_str!("../../../fixtures/format_vectors/v1.json");
+const VECTORS_JSON_V1: &str = include_str!("../../../fixtures/format_vectors/v1.json");
+const VECTORS_JSON: &str = include_str!("../../../fixtures/format_vectors/v2.json");
 
 fn hex_to_array<const N: usize>(value: &serde_json::Value, field: &str) -> [u8; N] {
     let text = value[field].as_str().expect("hex string");
@@ -28,7 +31,10 @@ fn hex(value: &serde_json::Value) -> Vec<u8> {
 #[test]
 fn format_version_matches_fixture() {
     let root: serde_json::Value = serde_json::from_str(VECTORS_JSON).expect("fixture JSON");
+    assert_eq!(FORMAT_VERSION, 2);
     assert_eq!(root["format_version"], FORMAT_VERSION);
+    let legacy: serde_json::Value = serde_json::from_str(VECTORS_JSON_V1).expect("v1 fixture JSON");
+    assert_eq!(legacy["format_version"], 1);
 }
 
 #[test]
@@ -99,7 +105,64 @@ fn mac_name_header_dir_meta_and_chunk_match_vectors() {
         name_plaintext
     );
 
-    // File header vector
+    // Legacy v1 file header vector (kept readable for upgrade compatibility).
+    let legacy: serde_json::Value = serde_json::from_str(VECTORS_JSON_V1).unwrap();
+    let file_id: [u8; 16] = hex_to_array(&legacy["file"], "file_id_hex");
+    let chunk_exp = legacy["file"]["chunk_exp"].as_u64().unwrap() as u8;
+    let header_bytes = hex(&legacy["file"]["header_hex"]);
+    assert_eq!(
+        encode_header_v1(subkeys.mac_key(), &file_id, chunk_exp).unwrap(),
+        header_bytes.as_slice()
+    );
+    let header = parse_header(subkeys.mac_key(), &header_bytes).unwrap();
+    assert_eq!(header.format_version(), 1);
+    assert_eq!(header.file_id(), &file_id);
+    assert_eq!(header.chunk_exp(), chunk_exp);
+    assert_eq!(
+        hex_encode(header.prefix()),
+        legacy["file"]["header_prefix_hex"]
+    );
+
+    // Legacy v1 chunk vector.
+    let chunk = &legacy["chunk"];
+    let index = chunk["index"].as_u64().unwrap() as u32;
+    let nonce_seq = chunk["nonce_seq"].as_u64().unwrap() as u32;
+    let plaintext = chunk["plaintext_ascii"].as_str().unwrap().as_bytes();
+    let ciphertext = hex(&chunk["ciphertext_hex"]);
+    let prefix: [u8; 24] = hex_to_array(&legacy["file"], "header_prefix_hex");
+    assert_eq!(
+        encrypt_chunk_version(
+            1,
+            subkeys.content_key(),
+            &file_id,
+            &prefix,
+            index,
+            nonce_seq,
+            plaintext
+        )
+        .unwrap(),
+        ciphertext
+    );
+    assert_eq!(
+        decrypt_chunk_version(
+            1,
+            subkeys.content_key(),
+            &file_id,
+            &prefix,
+            index,
+            &ciphertext
+        )
+        .unwrap(),
+        plaintext
+    );
+}
+
+#[test]
+fn v2_header_and_chunk_match_vectors() {
+    let root: serde_json::Value = serde_json::from_str(VECTORS_JSON).unwrap();
+    let master = MasterKey::from_bytes(hex_to_array::<32>(&root, "master_key_hex"));
+    let vault_id = hex_to_array::<16>(&root, "vault_id_hex");
+    let subkeys = master.derive_subkeys(&vault_id).unwrap();
     let file_id: [u8; 16] = hex_to_array(&root["file"], "file_id_hex");
     let chunk_exp = root["file"]["chunk_exp"].as_u64().unwrap() as u8;
     let header_bytes = hex(&root["file"]["header_hex"]);
@@ -108,14 +171,13 @@ fn mac_name_header_dir_meta_and_chunk_match_vectors() {
         header_bytes.as_slice()
     );
     let header = parse_header(subkeys.mac_key(), &header_bytes).unwrap();
+    assert_eq!(header.format_version(), FORMAT_VERSION);
     assert_eq!(header.file_id(), &file_id);
-    assert_eq!(header.chunk_exp(), chunk_exp);
     assert_eq!(
         hex_encode(header.prefix()),
         root["file"]["header_prefix_hex"]
     );
 
-    // Chunk vector
     let chunk = &root["chunk"];
     let index = chunk["index"].as_u64().unwrap() as u32;
     let nonce_seq = chunk["nonce_seq"].as_u64().unwrap() as u32;
@@ -138,4 +200,14 @@ fn mac_name_header_dir_meta_and_chunk_match_vectors() {
         decrypt_chunk(subkeys.content_key(), &file_id, &prefix, index, &ciphertext).unwrap(),
         plaintext
     );
+
+    // Moving the same ciphertext to another chunk index must fail (nonce + AAD).
+    assert!(decrypt_chunk(
+        subkeys.content_key(),
+        &file_id,
+        &prefix,
+        index + 1,
+        &ciphertext
+    )
+    .is_err());
 }

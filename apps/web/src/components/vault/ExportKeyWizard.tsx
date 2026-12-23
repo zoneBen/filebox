@@ -57,6 +57,10 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
         setError(t("fields.passphraseTooShort"));
         return;
       }
+      if (passphrase.length > 1024) {
+        setError(t("fields.passphraseTooLong"));
+        return;
+      }
       if (passphrase !== confirmPassphrase) {
         setError(t("fields.passphraseMismatch"));
         return;
@@ -156,6 +160,7 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
               type="password"
               autoComplete="new-password"
               value={passphrase}
+              maxLength={1024}
               onChange={(event) => setPassphrase(event.target.value)}
               placeholder={t("fields.passphrasePlaceholder")}
             />
@@ -173,14 +178,20 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
           </Field>
         </div>
       ) : (
-        <label className="checkbox-row">
-          <input
-            type="checkbox"
-            checked={riskyChecked}
-            onChange={(event) => setRiskyChecked(event.target.checked)}
-          />
-          <span>{t("export.confirmRisk")}</span>
-        </label>
+        <div className="form-stack">
+          <div className="hint-box danger">
+            <strong>{t("export.noneWarningTitle")}</strong>
+            <div className="mt-sm">{t("export.noneWarningBody")}</div>
+          </div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={riskyChecked}
+              onChange={(event) => setRiskyChecked(event.target.checked)}
+            />
+            <span>{t("export.confirmRisk")}</span>
+          </label>
+        </div>
       )}
 
       <Field

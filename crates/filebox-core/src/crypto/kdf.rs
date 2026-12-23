@@ -12,10 +12,13 @@ use crate::constants::{
 };
 use crate::error::{Error, Result};
 
-/// Upper bound on memory cost (4 GiB) to reject hostile configs.
-const MAX_KDF_M_COST_KIB: u32 = 4 * 1024 * 1024;
-/// Argon2 requires m_cost >= 8 * p_cost; we also keep p moderate.
-const MAX_KDF_P_COST: u32 = 255;
+/// Upper bound on memory cost (1 GiB) to reject hostile configs that could
+/// otherwise exhaust memory during unlock.
+const MAX_KDF_M_COST_KIB: u32 = 1024 * 1024;
+/// Upper bound on iterations to reject hostile configs.
+const MAX_KDF_T_COST: u32 = 16;
+/// Upper bound on parallelism; Argon2 also requires m_cost >= 8 * p_cost.
+const MAX_KDF_P_COST: u32 = 16;
 
 /// Serializable Argon2id parameters stored in `vault.json` and key files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +86,9 @@ impl KdfParams {
             return Err(Error::InvalidConfig(
                 "KDF time/parallelism costs must be >= 1",
             ));
+        }
+        if self.t_cost > MAX_KDF_T_COST {
+            return Err(Error::InvalidConfig("KDF time cost too large"));
         }
         if self.p_cost > MAX_KDF_P_COST {
             return Err(Error::InvalidConfig("KDF parallelism cost too large"));
@@ -162,6 +168,14 @@ mod tests {
 
         let mut p = fast_params([0u8; 16]);
         p.m_cost_kib = u32::MAX;
+        assert!(p.validate().is_err());
+
+        let mut p = fast_params([0u8; 16]);
+        p.t_cost = MAX_KDF_T_COST + 1;
+        assert!(p.validate().is_err());
+
+        let mut p = fast_params([0u8; 16]);
+        p.p_cost = MAX_KDF_P_COST + 1;
         assert!(p.validate().is_err());
     }
 

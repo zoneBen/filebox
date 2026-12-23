@@ -103,7 +103,7 @@ async fn vault_lifecycle_events_errors_and_restart() {
     let duplicate = VaultCreateParams {
         name: "Dup".into(),
         storage_path: storage.to_string_lossy().into_owned(),
-        password: "p".into(),
+        password: "test-password".into(),
         kdf: Some(fast_kdf()),
     };
     let err = fixture
