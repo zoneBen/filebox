@@ -90,6 +90,27 @@ export function httpRequestFor(method: string, rawParams: unknown): HttpRequestS
       return { method: "PATCH", path: "/api/config", body: params };
     case "events.subscribe":
       return { method: "POST", path: "/api/events/subscribe", body: params };
+    case "sync.accounts.list":
+      return { method: "GET", path: "/api/sync/accounts" };
+    case "sync.account.add":
+      return { method: "POST", path: "/api/sync/accounts", body: params };
+    case "sync.account.update":
+      return {
+        method: "PATCH",
+        path: `/api/sync/accounts/${enc(params.account_id)}`,
+        body: params.patch ?? {},
+      };
+    case "sync.account.remove":
+      return {
+        method: "DELETE",
+        path: `/api/sync/accounts/${enc(params.account_id)}`,
+      };
+    case "sync.account.test":
+      return {
+        method: "POST",
+        path: `/api/sync/accounts/${enc(params.account_id)}/test`,
+        body: {},
+      };
     case "sync.targets.list": {
       const vaultId = typeof params.vault_id === "string" && params.vault_id
         ? `?vault_id=${enc(params.vault_id)}`

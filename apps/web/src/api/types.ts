@@ -160,6 +160,9 @@ export interface SyncSummaryInfo {
   deleted: number;
   conflicts: number;
   errors: number;
+  deferred: number;
+  uploaded_bytes: number;
+  quota_used_bytes: number;
   scanned_local: number;
   scanned_remote: number;
   started_at: string;
@@ -181,12 +184,38 @@ export interface SyncStatusInfo {
 }
 
 export type SyncDirection = "bidirectional" | "upload" | "download";
+export type SyncBackendKind = "webdav" | "ftp" | "sftp";
+
+export interface SyncAccountInfo {
+  id: string;
+  name: string;
+  backend: SyncBackendKind | string;
+  config: Record<string, unknown>;
+  has_secret: boolean;
+  target_count: number;
+}
+
+export interface SyncAccountAddInput {
+  name: string;
+  backend: SyncBackendKind;
+  config: Record<string, unknown>;
+  secrets: Record<string, unknown>;
+}
+
+export interface SyncAccountPatch {
+  name?: string;
+  backend?: SyncBackendKind;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
+}
 
 export interface SyncTargetInfo {
   id: string;
   vault_id: string;
   name: string;
-  backend: "webdav" | "ftp" | "sftp" | string;
+  account_id: string;
+  account_name: string;
+  backend: SyncBackendKind | string;
   root: string;
   enabled: boolean;
   auto_sync: boolean;
@@ -195,6 +224,7 @@ export interface SyncTargetInfo {
   direction: SyncDirection;
   delete_remote_missing_local: boolean;
   delete_local_missing_remote: boolean;
+  daily_upload_limit_bytes: number;
   exclude: string[];
   config: Record<string, unknown>;
   has_secret: boolean;
@@ -204,10 +234,12 @@ export interface SyncTargetInfo {
 export interface SyncTargetAddInput {
   vault_id: string;
   name: string;
-  backend: "webdav" | "ftp" | "sftp";
+  account_id?: string;
+  /** Inline account fields kept for backward compatibility. */
+  backend?: SyncBackendKind;
   root: string;
-  config: Record<string, unknown>;
-  secrets: Record<string, unknown>;
+  config?: Record<string, unknown>;
+  secrets?: Record<string, unknown>;
   options: {
     enabled: boolean;
     auto_sync: boolean;
@@ -216,13 +248,15 @@ export interface SyncTargetAddInput {
     direction: SyncDirection;
     delete_remote_missing_local: boolean;
     delete_local_missing_remote: boolean;
+    daily_upload_limit_bytes: number;
     exclude: string[];
   };
 }
 
 export interface SyncTargetPatch {
   name?: string;
-  backend?: "webdav" | "ftp" | "sftp";
+  account_id?: string;
+  backend?: SyncBackendKind;
   root?: string;
   config?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
@@ -233,6 +267,7 @@ export interface SyncTargetPatch {
   direction?: SyncDirection;
   delete_remote_missing_local?: boolean;
   delete_local_missing_remote?: boolean;
+  daily_upload_limit_bytes?: number;
   exclude?: string[];
 }
 

@@ -6,6 +6,7 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 
 ### Added
 
+- Sync reliability and quota controls: reusable **sync accounts** shared by multiple targets (per-target root/direction/interval/quota/exclude/delete options remain independent; legacy inline target configs and credentials migrate automatically); stronger exponential retry for transfers plus automatic worker backoff retry of failed rounds with persisted failed/deferred operations in `pending_ops`; configurable daily upload quota per target (MB/GB, 0 unlimited) persisted per UTC day with deferred uploads resumed after midnight and shown in the Sync tab.
 - Sync targets now support **WebDAV, FTP and SFTP** (OpenList backend removed) with per-target **sync direction**: bidirectional, upload-only (local → cloud) or download-only (cloud → local). One-way modes include opt-in deletion flags (`delete_remote_missing_local`, `delete_local_missing_remote`), both off by default to preserve unmatched files.
 - Vault usage: `vault.usage` / `GET /api/vaults/{id}/usage` reports encrypted storage bytes and file count; shown on the vault list and overview tab.
 - Tray menu follows the UI language (default Chinese, updates immediately when language changes in Settings); tray Quit now unmounts all active mounts and shuts down the daemon before exiting.

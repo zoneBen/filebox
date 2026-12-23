@@ -2,10 +2,19 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { toApiError } from "../../api/transport";
 import type {
+  SyncTargetAddInput,
   SyncTargetInfo,
   SyncTargetPatch,
   VaultSummary,
 } from "../../api/types";
+import {
+  AccountFields,
+  accountFormError,
+  accountFormFor,
+  accountPayloadFor,
+  type AccountFormState,
+} from "../../components/sync/SyncAccountDialog";
+import { SyncAccountsPanel } from "../../components/sync/SyncAccountsPanel";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { Dialog } from "../../components/ui/Dialog";
@@ -14,49 +23,70 @@ import { PlusIcon, RefreshIcon, TrashIcon } from "../../components/ui/Icons";
 import { useI18n } from "../../i18n";
 import { useSyncStore } from "../../stores/sync";
 import { useUiStore } from "../../stores/ui";
-import { formatDate } from "../../utils/format";
+import { formatBytes, formatDate } from "../../utils/format";
 
-type BackendKind = "webdav" | "ftp" | "sftp";
 type DirectionKind = "bidirectional" | "upload" | "download";
+type QuotaUnit = "MB" | "GB";
+
+const NEW_ACCOUNT = "__new_account__";
+const MIB = 1024 * 1024;
+const GIB = 1024 * 1024 * 1024;
 
 interface TargetFormState {
   name: string;
-  backend: BackendKind;
-  url: string;
-  allowInsecureHttp: boolean;
-  host: string;
-  port: string;
+  accountId: string;
   root: string;
-  username: string;
-  secret: string;
   direction: DirectionKind;
   deleteRemoteMissingLocal: boolean;
   deleteLocalMissingRemote: boolean;
   autoSync: boolean;
   enabled: boolean;
   interval: string;
+  dailyUploadLimit: string;
+  dailyUploadUnit: QuotaUnit;
   exclude: string;
   runAfterSave: boolean;
 }
 
-function formForTarget(target?: SyncTargetInfo | null): TargetFormState {
-  const config = (target?.config ?? {}) as Record<string, unknown>;
-  const backend: BackendKind =
-    target?.backend === "ftp" || target?.backend === "sftp" ? target.backend : "webdav";
-  const defaultPort = backend === "ftp" ? "21" : backend === "sftp" ? "22" : "";
+function quotaFields(bytes: number): { limit: string; unit: QuotaUnit } {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return { limit: "0", unit: "GB" };
+  }
+  if (bytes % GIB === 0) {
+    return { limit: String(bytes / GIB), unit: "GB" };
+  }
+  if (bytes % MIB === 0) {
+    return { limit: String(bytes / MIB), unit: "MB" };
+  }
+  const gb = bytes / GIB;
+  return {
+    limit: gb.toFixed(2).replace(/\.?0+$/, ""),
+    unit: "GB",
+  };
+}
+
+function parseQuota(limitText: string, unit: QuotaUnit): number | null {
+  const value = Number.parseFloat(limitText);
+  if (!Number.isFinite(value) || value < 0) {
+    return null;
+  }
+  if (value === 0) {
+    return 0;
+  }
+  return Math.round(value * (unit === "GB" ? GIB : MIB));
+}
+
+function formForTarget(
+  target: SyncTargetInfo | null | undefined,
+  accounts: { id: string }[],
+): TargetFormState {
+  const quota = quotaFields(target?.daily_upload_limit_bytes ?? 0);
+  const fallbackAccount =
+    accounts.length > 0 ? accounts[0].id : NEW_ACCOUNT;
   return {
     name: target?.name ?? "",
-    backend,
-    url: typeof config.url === "string" ? config.url : "",
-    allowInsecureHttp: config.allow_insecure_http === true,
-    host: typeof config.host === "string" ? config.host : "",
-    port:
-      config.port !== undefined && config.port !== null
-        ? String(config.port)
-        : defaultPort,
+    accountId: target?.account_id || fallbackAccount,
     root: target?.root ?? "/filebox/backup",
-    username: typeof config.username === "string" ? config.username : "",
-    secret: "",
     direction:
       target?.direction === "upload" || target?.direction === "download"
         ? target.direction
@@ -66,6 +96,8 @@ function formForTarget(target?: SyncTargetInfo | null): TargetFormState {
     autoSync: target?.auto_sync ?? true,
     enabled: target?.enabled ?? true,
     interval: String(target?.interval_secs ?? 300),
+    dailyUploadLimit: quota.limit,
+    dailyUploadUnit: quota.unit,
     exclude: (target?.exclude ?? []).join("\n"),
     runAfterSave: !target,
   };
@@ -81,15 +113,6 @@ function targetServer(target: SyncTargetInfo): string {
     return `${target.backend}://${config.host}${port}`;
   }
   return "";
-}
-
-function isHttpUrl(value: string): boolean {
-  return /^http:\/\//i.test(value.trim());
-}
-
-function isLoopbackHost(hostname: string): boolean {
-  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
 function parseExclude(text: string): string[] {
@@ -115,96 +138,65 @@ function TargetWizard({
 }) {
   const { t, errorText } = useI18n();
   const addToast = useUiStore((state) => state.addToast);
+  const accounts = useSyncStore((state) => state.accounts);
+  const addAccount = useSyncStore((state) => state.addAccount);
   const addTarget = useSyncStore((state) => state.addTarget);
   const updateTarget = useSyncStore((state) => state.updateTarget);
   const runTarget = useSyncStore((state) => state.runTarget);
-  const [form, setForm] = useState<TargetFormState>(() => formForTarget(target));
+  const [form, setForm] = useState<TargetFormState>(() =>
+    formForTarget(target, accounts),
+  );
+  const [newAccount, setNewAccount] = useState<AccountFormState>(() =>
+    accountFormFor(null),
+  );
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const editing = Boolean(target);
+  const creatingAccount = form.accountId === NEW_ACCOUNT;
 
   const update = <K extends keyof TargetFormState>(key: K, value: TargetFormState[K]) => {
     setForm((current) => ({ ...current, [key]: value }));
+  };
+
+  const updateNewAccount = <K extends keyof AccountFormState>(
+    key: K,
+    value: AccountFormState[K],
+  ) => {
+    setNewAccount((current) => ({ ...current, [key]: value }));
   };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     setError(null);
     const name = form.name.trim();
-    const url = form.url.trim();
-    const host = form.host.trim();
-    const port = Number.parseInt(form.port, 10);
+    const root = form.root.trim();
     const interval = Number.parseInt(form.interval, 10);
-    if (!name) return setError(t("fields.nameRequired"));
-    if (form.backend === "webdav") {
-      if (!url) return setError(t("fields.urlRequired"));
-      let parsedUrl: URL;
-      try {
-        parsedUrl = new URL(url);
-      } catch {
-        return setError(t("fields.urlInvalid"));
+    if (!name) {
+      setError(t("fields.nameRequired"));
+      return;
+    }
+    if (!form.accountId) {
+      setError(t("sync.accounts.required"));
+      return;
+    }
+    if (creatingAccount) {
+      const validation = accountFormError(newAccount, false);
+      if (validation) {
+        setError(t(validation));
+        return;
       }
-      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
-        return setError(t("fields.urlInvalid"));
-      }
-      if (
-        parsedUrl.protocol === "http:" &&
-        !form.allowInsecureHttp &&
-        !isLoopbackHost(parsedUrl.hostname)
-      ) {
-        return setError(t("fields.httpsRequired"));
-      }
-    } else {
-      if (!host) return setError(t("fields.hostRequired"));
-      if (!Number.isFinite(port) || port <= 0 || port > 65535) {
-        return setError(t("fields.portInvalid"));
-      }
+    } else if (!accounts.some((account) => account.id === form.accountId)) {
+      setError(t("sync.accounts.required"));
+      return;
     }
     if (!Number.isFinite(interval) || interval < 0) {
-      return setError(t("fields.intervalInvalid"));
+      setError(t("fields.intervalInvalid"));
+      return;
     }
-    const username = form.username.trim();
-    if (form.backend === "sftp" && !username) {
-      return setError(t("fields.usernameRequired"));
-    }
-    if (!editing) {
-      if (form.backend === "sftp" && !form.secret.trim()) {
-        return setError(t("fields.passwordRequired"));
-      }
-      if (form.backend === "webdav" && username && !form.secret.trim()) {
-        return setError(t("fields.passwordRequired"));
-      }
-    }
-    const existingConfig = (target?.config as Record<string, unknown>) ?? {};
-    let config: Record<string, unknown>;
-    if (form.backend === "webdav") {
-      config = {
-        ...existingConfig,
-        url,
-        allow_insecure_http: form.allowInsecureHttp,
-      };
-      if (username) config.username = username;
-      else delete config.username;
-      delete config.host;
-      delete config.port;
-    } else {
-      config = {
-        ...existingConfig,
-        host,
-        port,
-        ...(username ? { username } : {}),
-      };
-      if (!username) delete config.username;
-      delete config.url;
-      delete config.allow_insecure_http;
-    }
-    let secrets: Record<string, unknown> | null = null;
-    if (form.secret.trim()) {
-      secrets = { password: form.secret };
-    } else if (!editing && form.backend === "ftp") {
-      secrets = { password: "" };
-    } else if (!editing && form.backend === "webdav") {
-      secrets = {};
+    const dailyLimit = parseQuota(form.dailyUploadLimit, form.dailyUploadUnit);
+    if (dailyLimit === null) {
+      setError(t("fields.quotaInvalid"));
+      return;
     }
     const options = {
       enabled: form.enabled,
@@ -214,37 +206,46 @@ function TargetWizard({
       direction: form.direction,
       delete_remote_missing_local: form.deleteRemoteMissingLocal,
       delete_local_missing_remote: form.deleteLocalMissingRemote,
+      daily_upload_limit_bytes: dailyLimit,
       exclude: parseExclude(form.exclude),
     };
     setSaving(true);
     try {
+      let accountId = form.accountId;
+      if (creatingAccount) {
+        const payload = accountPayloadFor(newAccount, false);
+        const created = await addAccount({
+          name: payload.name,
+          backend: payload.backend,
+          config: payload.config,
+          secrets: payload.secrets ?? {},
+        });
+        accountId = created.id;
+        setForm((current) => ({ ...current, accountId: created.id }));
+      }
       let info: SyncTargetInfo;
       if (editing && target) {
         const patch: SyncTargetPatch = {
           name,
-          backend: form.backend,
-          root: form.root.trim(),
-          config,
+          account_id: accountId,
+          root,
           ...options,
-          ...(secrets ? { secrets } : {}),
         };
         info = await updateTarget(vaultId, target.id, patch);
       } else {
-        info = await addTarget({
+        const input: SyncTargetAddInput = {
           vault_id: vaultId,
           name,
-          backend: form.backend,
-          root: form.root.trim(),
-          config,
-          secrets: secrets ?? {},
+          account_id: accountId,
+          root,
           options,
-        });
+        };
+        info = await addTarget(input);
       }
       addToast({ level: "success", title: t("sync.saved"), message: name });
       if (form.runAfterSave) {
         void runTarget(info.id).catch(() => undefined);
       }
-      setForm((current) => ({ ...current, secret: "" }));
       onClose();
     } catch (err) {
       const apiError = toApiError(err);
@@ -280,78 +281,31 @@ function TargetWizard({
               placeholder={t("fields.namePlaceholder")}
             />
           </Field>
-          <Field label={t("sync.fields.backend")} htmlFor="sync-backend">
+          <Field
+            label={t("sync.accounts.select")}
+            htmlFor="sync-account"
+            hint={t("sync.accounts.selectHint")}
+          >
             <select
-              id="sync-backend"
+              id="sync-account"
               className="select"
-              value={form.backend}
-              onChange={(event) => {
-                const backend = event.target.value as BackendKind;
-                update("backend", backend);
-                if (backend !== "webdav" && form.backend !== backend) {
-                  update("port", backend === "ftp" ? "21" : "22");
-                }
-              }}
+              value={form.accountId}
+              onChange={(event) => update("accountId", event.target.value)}
             >
-              <option value="webdav">WebDAV</option>
-              <option value="ftp">FTP</option>
-              <option value="sftp">SFTP</option>
+              {form.accountId !== NEW_ACCOUNT &&
+              !accounts.some((account) => account.id === form.accountId) ? (
+                <option value={form.accountId}>
+                  {target?.account_name || form.accountId}
+                </option>
+              ) : null}
+              {accounts.map((account) => (
+                <option value={account.id} key={account.id}>
+                  {account.name} ({account.backend.toUpperCase()})
+                </option>
+              ))}
+              <option value={NEW_ACCOUNT}>{t("sync.accounts.newAccount")}</option>
             </select>
           </Field>
-          {form.backend === "webdav" ? (
-            <Field label={t("sync.fields.url")} htmlFor="sync-url">
-              <input
-                id="sync-url"
-                className="input"
-                value={form.url}
-                onChange={(event) => {
-                  const url = event.target.value;
-                  setForm((current) => {
-                    const wasHttp = isHttpUrl(current.url);
-                    const isHttp = isHttpUrl(url);
-                    return {
-                      ...current,
-                      url,
-                      allowInsecureHttp:
-                        isHttp && !wasHttp
-                          ? true
-                          : !isHttp && wasHttp
-                            ? false
-                            : current.allowInsecureHttp,
-                    };
-                  });
-                }}
-                placeholder="https://nas.example.com/dav"
-              />
-            </Field>
-          ) : (
-            <>
-              <Field label={t("sync.fields.host")} htmlFor="sync-host">
-                <input
-                  id="sync-host"
-                  className="input"
-                  value={form.host}
-                  onChange={(event) => update("host", event.target.value)}
-                  placeholder={
-                    form.backend === "ftp"
-                      ? "ftp.example.com"
-                      : "sftp.example.com"
-                  }
-                />
-              </Field>
-              <Field label={t("sync.fields.port")} htmlFor="sync-port">
-                <input
-                  id="sync-port"
-                  className="input"
-                  type="number"
-                  min={1}
-                  max={65535}
-                  value={form.port}
-                  onChange={(event) => update("port", event.target.value)}
-                />
-              </Field>
-            </>
-          )}
           <Field
             label={t("sync.fields.root")}
             htmlFor="sync-root"
@@ -363,31 +317,6 @@ function TargetWizard({
               value={form.root}
               onChange={(event) => update("root", event.target.value)}
               placeholder="/filebox/backup"
-            />
-          </Field>
-          <Field label={t("sync.fields.username")} htmlFor="sync-username">
-            <input
-              id="sync-username"
-              className="input"
-              autoComplete="off"
-              value={form.username}
-              onChange={(event) => update("username", event.target.value)}
-              placeholder={form.backend === "ftp" ? "anonymous" : undefined}
-            />
-          </Field>
-          <Field
-            label={t("fields.password")}
-            htmlFor="sync-secret"
-            hint={editing ? t("sync.fields.secretKeepHint") : undefined}
-          >
-            <input
-              id="sync-secret"
-              className="input"
-              type="password"
-              autoComplete="new-password"
-              value={form.secret}
-              onChange={(event) => update("secret", event.target.value)}
-              placeholder={editing ? t("sync.fields.secretKeepPlaceholder") : undefined}
             />
           </Field>
           <Field
@@ -418,18 +347,51 @@ function TargetWizard({
               onChange={(event) => update("interval", event.target.value)}
             />
           </Field>
+          <Field
+            label={t("sync.fields.dailyUploadLimit")}
+            htmlFor="sync-quota"
+            hint={t("sync.fields.dailyUploadHint")}
+          >
+            <div className="row gap-sm">
+              <input
+                id="sync-quota"
+                className="input"
+                type="number"
+                min={0}
+                step="any"
+                value={form.dailyUploadLimit}
+                onChange={(event) => update("dailyUploadLimit", event.target.value)}
+              />
+              <select
+                className="select"
+                aria-label={t("sync.fields.dailyUploadUnit")}
+                value={form.dailyUploadUnit}
+                onChange={(event) =>
+                  update("dailyUploadUnit", event.target.value as QuotaUnit)
+                }
+              >
+                <option value="MB">MB</option>
+                <option value="GB">GB</option>
+              </select>
+            </div>
+          </Field>
         </div>
-        {form.backend === "webdav" ? (
-          <label className="checkbox-row">
-            <input
-              type="checkbox"
-              checked={form.allowInsecureHttp}
-              onChange={(event) => update("allowInsecureHttp", event.target.checked)}
+        {creatingAccount ? (
+          <div className="form-stack">
+            <p className="panel-subtitle">{t("sync.accounts.newAccountInline")}</p>
+            <AccountFields
+              form={newAccount}
+              update={updateNewAccount}
+              idPrefix="target-account"
+              editing={false}
             />
-            <span>{t("sync.fields.allowInsecureHttp")}</span>
-          </label>
+          </div>
         ) : null}
-        <Field label={t("sync.fields.exclude")} htmlFor="sync-exclude" hint={t("sync.fields.excludeHint")}>
+        <Field
+          label={t("sync.fields.exclude")}
+          htmlFor="sync-exclude"
+          hint={t("sync.fields.excludeHint")}
+        >
           <textarea
             id="sync-exclude"
             className="input textarea"
@@ -514,6 +476,7 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
   const conflictsByTarget = useSyncStore((state) => state.conflictsByTarget);
   const vaultError = useSyncStore((state) => state.errors[vault.id]);
   const refresh = useSyncStore((state) => state.refresh);
+  const loadAccounts = useSyncStore((state) => state.loadAccounts);
   const removeTarget = useSyncStore((state) => state.removeTarget);
   const testTarget = useSyncStore((state) => state.testTarget);
   const runTarget = useSyncStore((state) => state.runTarget);
@@ -533,13 +496,14 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
     const load = () => {
       if (active) void refresh(vault.id);
     };
+    void loadAccounts();
     load();
     const timer = setInterval(load, 1500);
     return () => {
       active = false;
       clearInterval(timer);
     };
-  }, [vault.id, refresh]);
+  }, [vault.id, refresh, loadAccounts]);
 
   const setBusyFor = (id: string, action: string | null) => {
     setBusy((current) => ({ ...current, [id]: action }));
@@ -633,6 +597,7 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
 
   return (
     <div className="section-stack">
+      <SyncAccountsPanel />
       <section className="panel">
         <div className="panel-header">
           <div>
@@ -679,6 +644,8 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
                 target.direction === "upload" || target.direction === "download"
                   ? target.direction
                   : "bidirectional";
+              const result = status.result;
+              const quotaLimit = target.daily_upload_limit_bytes;
               return (
                 <article className="sync-card" key={target.id}>
                   <div className="sync-card-head">
@@ -693,6 +660,11 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
                       <div className="sync-card-meta">
                         <span className="mono">{url || "—"}</span>
                         <span className="mono">{target.root || "/"}</span>
+                        {target.account_name ? (
+                          <span>
+                            {t("sync.accounts.select")}: {target.account_name}
+                          </span>
+                        ) : null}
                         {status.last_sync_at ? (
                           <span>{t("sync.lastSync", { date: formatDate(status.last_sync_at, language) })}</span>
                         ) : (
@@ -783,13 +755,31 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
                     </div>
                   ) : null}
 
-                  {status.result ? (
+                  {result ? (
                     <div className="sync-summary">
-                      <span>{t("sync.summary.uploaded")}: {status.result.uploaded}</span>
-                      <span>{t("sync.summary.downloaded")}: {status.result.downloaded}</span>
-                      <span>{t("sync.summary.deleted")}: {status.result.deleted}</span>
-                      <span>{t("sync.summary.conflicts")}: {status.result.conflicts}</span>
-                      <span>{t("sync.summary.errors")}: {status.result.errors}</span>
+                      <span>{t("sync.summary.uploaded")}: {result.uploaded}</span>
+                      <span>{t("sync.summary.downloaded")}: {result.downloaded}</span>
+                      <span>{t("sync.summary.deleted")}: {result.deleted}</span>
+                      <span>{t("sync.summary.conflicts")}: {result.conflicts}</span>
+                      <span>{t("sync.summary.errors")}: {result.errors}</span>
+                      <span>{t("sync.summary.deferred")}: {result.deferred ?? 0}</span>
+                      {quotaLimit > 0 || (result.quota_used_bytes ?? 0) > 0 ? (
+                        <span>
+                          {t("sync.summary.quotaUsed", {
+                            used: formatBytes(result.quota_used_bytes ?? 0, language),
+                            limit:
+                              quotaLimit > 0
+                                ? formatBytes(quotaLimit, language)
+                                : t("sync.summary.unlimited"),
+                          })}
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {result && result.deferred > 0 ? (
+                    <div className="form-error mt-sm" role="status">
+                      {t("sync.summary.quotaDeferred", { count: result.deferred })}
                     </div>
                   ) : null}
 

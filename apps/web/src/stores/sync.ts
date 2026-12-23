@@ -3,6 +3,9 @@ import { create } from "zustand";
 import { getTransport, type ApiError } from "../api/transport";
 import type {
   ConflictRecordInfo,
+  SyncAccountAddInput,
+  SyncAccountInfo,
+  SyncAccountPatch,
   SyncTargetAddInput,
   SyncTargetInfo,
   SyncTargetPatch,
@@ -11,11 +14,18 @@ import type {
 import { handleApiError } from "./errors";
 
 export interface SyncStoreState {
+  accounts: SyncAccountInfo[];
+  accountsError: ApiError | null;
   targetsByVault: Record<string, SyncTargetInfo[]>;
   conflictsByTarget: Record<string, ConflictRecordInfo[]>;
   errors: Record<string, ApiError>;
   refresh: (vaultId: string) => Promise<void>;
   refreshAllKnown: () => Promise<void>;
+  loadAccounts: () => Promise<void>;
+  addAccount: (input: SyncAccountAddInput) => Promise<SyncAccountInfo>;
+  updateAccount: (accountId: string, patch: SyncAccountPatch) => Promise<SyncAccountInfo>;
+  removeAccount: (accountId: string) => Promise<void>;
+  testAccount: (accountId: string) => Promise<SyncTargetTestResult>;
   addTarget: (input: SyncTargetAddInput) => Promise<SyncTargetInfo>;
   updateTarget: (
     vaultId: string,
@@ -31,6 +41,8 @@ export interface SyncStoreState {
 }
 
 export const initialSyncState = {
+  accounts: [] as SyncAccountInfo[],
+  accountsError: null as ApiError | null,
   targetsByVault: {} as Record<string, SyncTargetInfo[]>,
   conflictsByTarget: {} as Record<string, ConflictRecordInfo[]>,
   errors: {} as Record<string, ApiError>,
@@ -64,9 +76,38 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     const vaultIds = Object.keys(get().targetsByVault);
     await Promise.all(vaultIds.map((vaultId) => get().refresh(vaultId)));
   },
+  loadAccounts: async () => {
+    try {
+      const accounts = await getTransport().call<SyncAccountInfo[]>("sync.accounts.list", {});
+      set({ accounts, accountsError: null });
+    } catch (error) {
+      const apiError = handleApiError(error);
+      set({ accountsError: apiError });
+    }
+  },
+  addAccount: async (input) => {
+    const account = await getTransport().call<SyncAccountInfo>("sync.account.add", input);
+    await get().loadAccounts();
+    return account;
+  },
+  updateAccount: async (accountId, patch) => {
+    const account = await getTransport().call<SyncAccountInfo>("sync.account.update", {
+      account_id: accountId,
+      patch,
+    });
+    await get().loadAccounts();
+    return account;
+  },
+  removeAccount: async (accountId) => {
+    await getTransport().call("sync.account.remove", { account_id: accountId });
+    await get().loadAccounts();
+  },
+  testAccount: async (accountId) =>
+    getTransport().call<SyncTargetTestResult>("sync.account.test", { account_id: accountId }),
   addTarget: async (input) => {
     const info = await getTransport().call<SyncTargetInfo>("sync.target.add", input);
     await get().refresh(input.vault_id);
+    void get().loadAccounts();
     return info;
   },
   updateTarget: async (vaultId, targetId, patch) => {
@@ -75,6 +116,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       patch,
     });
     await get().refresh(vaultId);
+    void get().loadAccounts();
     return info;
   },
   removeTarget: async (targetId, deleteStateDb = false) => {
@@ -83,6 +125,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       delete_state_db: deleteStateDb,
     });
     await get().refreshAllKnown();
+    void get().loadAccounts();
     set((state) => ({ conflictsByTarget: withoutKey(state.conflictsByTarget, targetId) }));
   },
   testTarget: async (targetId) =>

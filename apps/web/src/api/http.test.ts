@@ -51,6 +51,46 @@ describe("httpRequestFor", () => {
       path: "/api/auth/logout",
       body: {},
     });
+    expect(httpRequestFor("sync.accounts.list", {})).toEqual({
+      method: "GET",
+      path: "/api/sync/accounts",
+    });
+    expect(
+      httpRequestFor("sync.account.add", {
+        name: "NAS",
+        backend: "webdav",
+        config: { url: "https://nas.example.com/dav" },
+        secrets: { password: "pw" },
+      }),
+    ).toEqual({
+      method: "POST",
+      path: "/api/sync/accounts",
+      body: {
+        name: "NAS",
+        backend: "webdav",
+        config: { url: "https://nas.example.com/dav" },
+        secrets: { password: "pw" },
+      },
+    });
+    expect(
+      httpRequestFor("sync.account.update", {
+        account_id: "acc 1",
+        patch: { name: "Renamed" },
+      }),
+    ).toEqual({
+      method: "PATCH",
+      path: "/api/sync/accounts/acc%201",
+      body: { name: "Renamed" },
+    });
+    expect(httpRequestFor("sync.account.remove", { account_id: "acc1" })).toEqual({
+      method: "DELETE",
+      path: "/api/sync/accounts/acc1",
+    });
+    expect(httpRequestFor("sync.account.test", { account_id: "acc1" })).toEqual({
+      method: "POST",
+      path: "/api/sync/accounts/acc1/test",
+      body: {},
+    });
     expect(httpRequestFor("sync.targets.list", { vault_id: "v1" })).toEqual({
       method: "GET",
       path: "/api/sync/targets?vault_id=v1",
