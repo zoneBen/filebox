@@ -68,7 +68,7 @@ render() {
 if [[ "$BUILD_DEB" == "1" ]]; then
   command -v nfpm >/dev/null 2>&1 || { echo "nfpm is required" >&2; exit 1; }
   render packaging/nfpm/deb.yaml.tmpl "$tmpdir/deb.yaml"
-  nfpm package --config "$tmpdir/deb.yaml" --target "$OUT_DIR"
+  nfpm package --packager deb --config "$tmpdir/deb.yaml" --target "$OUT_DIR"
 fi
 
 if [[ "$BUILD_RPM" == "1" ]]; then
@@ -79,7 +79,7 @@ if [[ "$BUILD_RPM" == "1" ]]; then
     -e "s|__GLIBC_MIN__|${RPM_GLIBC_MIN}|g" \
     -e "s|__BIN_DIR__|${BIN_DIR}|g" \
     packaging/nfpm/rpm.yaml.tmpl > "$tmpdir/rpm.yaml"
-  nfpm package --config "$tmpdir/rpm.yaml" --target "$OUT_DIR"
+  nfpm package --packager rpm --config "$tmpdir/rpm.yaml" --target "$OUT_DIR"
 fi
 
 # tar.gz generic package with install/uninstall scripts
