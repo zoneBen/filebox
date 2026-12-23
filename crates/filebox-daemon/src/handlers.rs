@@ -75,6 +75,11 @@ fn handle_method(
         KEY_CHANGE_PASSWORD => handle_key_change_password(state, parse_params(params)?),
         CONFIG_GET => handle_config_get(state),
         CONFIG_UPDATE => handle_config_update(state, parse_params(params)?),
+        SYNC_ACCOUNTS_LIST => handle_sync_accounts_list(state),
+        SYNC_ACCOUNT_ADD => handle_sync_account_add(state, parse_params(params)?),
+        SYNC_ACCOUNT_UPDATE => handle_sync_account_update(state, parse_params(params)?),
+        SYNC_ACCOUNT_REMOVE => handle_sync_account_remove(state, parse_params(params)?),
+        SYNC_ACCOUNT_TEST => handle_sync_account_test(state, parse_params(params)?),
         SYNC_TARGETS_LIST => handle_sync_targets_list(state, parse_params(params)?),
         SYNC_TARGET_ADD => handle_sync_target_add(state, parse_params(params)?),
         SYNC_TARGET_UPDATE => handle_sync_target_update(state, parse_params(params)?),
@@ -864,6 +869,85 @@ fn apply_config_update(config: &mut AppConfig, params: &ConfigUpdateParams) {
     }
 }
 
+fn handle_sync_accounts_list(state: &Arc<AppState>) -> Result<Value, DaemonError> {
+    let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    to_json(&manager.list_accounts())
+}
+
+fn sync_account_info(
+    state: &Arc<AppState>,
+    account_id: &str,
+) -> Result<SyncAccountInfo, DaemonError> {
+    let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager
+        .list_accounts()
+        .into_iter()
+        .find(|account| account.id == account_id)
+        .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync account not found"))
+}
+
+fn handle_sync_account_add(
+    state: &Arc<AppState>,
+    params: SyncAccountAddParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let account = {
+        let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.add_account(&state.paths, params)?
+    };
+    let info = sync_account_info(state, &account.id)?;
+    to_json(&info)
+}
+
+fn handle_sync_account_update(
+    state: &Arc<AppState>,
+    params: SyncAccountUpdateParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let account = {
+        let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+        manager.update_account(&state.paths, &params.account_id, params.patch)?
+    };
+    let info = sync_account_info(state, &account.id)?;
+    to_json(&info)
+}
+
+fn handle_sync_account_remove(
+    state: &Arc<AppState>,
+    params: SyncAccountIdParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager.remove_account(&state.paths, &params.account_id)?;
+    Ok(json!({}))
+}
+
+fn run_backend_test(
+    state: &Arc<AppState>,
+    backend: Arc<dyn filebox_sync::RemoteBackend>,
+) -> Result<Value, DaemonError> {
+    let handle = state
+        .runtime_handle()
+        .ok_or_else(|| DaemonError::Internal("no async runtime for sync test".to_string()))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    handle.spawn(async move {
+        let result = sync_manager::run_ping(backend).await;
+        let _ = tx.send(result);
+    });
+    let result = rx
+        .recv_timeout(Duration::from_secs(20))
+        .map_err(|_| DaemonError::business("SYNC_TIMEOUT", "sync connection test timed out"))?;
+    to_json(&result)
+}
+
+fn handle_sync_account_test(
+    state: &Arc<AppState>,
+    params: SyncAccountIdParams,
+) -> Result<Value, DaemonError> {
+    let backend = sync_manager::backend_for_account(state, &params.account_id)?;
+    run_backend_test(state, backend)
+}
+
 fn sync_target_info(state: &AppState, target_id: &str) -> Result<SyncTargetInfo, DaemonError> {
     let mut manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
     let vault_id = manager
@@ -945,18 +1029,7 @@ fn handle_sync_target_test(
     params: SyncTargetIdParams,
 ) -> Result<Value, DaemonError> {
     let backend = sync_manager::backend_for_target(state, &params.target_id)?;
-    let handle = state
-        .runtime_handle()
-        .ok_or_else(|| DaemonError::Internal("no async runtime for sync test".to_string()))?;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    handle.spawn(async move {
-        let result = sync_manager::run_ping(backend).await;
-        let _ = tx.send(result);
-    });
-    let result = rx
-        .recv_timeout(Duration::from_secs(20))
-        .map_err(|_| DaemonError::business("SYNC_TIMEOUT", "sync connection test timed out"))?;
-    to_json(&result)
+    run_backend_test(state, backend)
 }
 
 fn handle_sync_run(

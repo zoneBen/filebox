@@ -159,6 +159,40 @@ impl SyncStore {
         Ok(value)
     }
 
+    /// Upload bytes already counted for `day` (UTC `YYYY-MM-DD`).
+    pub fn quota_used(&self, day: &str) -> SyncResult<u64> {
+        if self.get_meta("quota_day")?.as_deref() != Some(day) {
+            return Ok(0);
+        }
+        Ok(self
+            .get_meta("quota_used_bytes")?
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(0))
+    }
+
+    /// Add uploaded bytes for `day`, resetting the counter on a new day.
+    pub fn add_upload_bytes(&self, day: &str, bytes: u64) -> SyncResult<u64> {
+        let used = self.quota_used(day)?.saturating_add(bytes);
+        // Persist both keys together so a crash cannot leave a stale day or
+        // a counter from another day behind.
+        {
+            let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('quota_day', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![day],
+            )?;
+            tx.execute(
+                "INSERT INTO meta(key, value) VALUES ('quota_used_bytes', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![used.to_string()],
+            )?;
+            tx.commit()?;
+        }
+        Ok(used)
+    }
+
     /// Load all baseline entries.
     pub fn load_base(&self) -> SyncResult<BTreeMap<String, BaseEntry>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
@@ -305,6 +339,19 @@ impl From<std::sync::PoisonError<std::sync::MutexGuard<'_, Connection>>> for Syn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quota_counter_tracks_day_and_resets() {
+        let store = SyncStore::open_in_memory().unwrap();
+        assert_eq!(store.quota_used("2026-12-23").unwrap(), 0);
+        assert_eq!(store.add_upload_bytes("2026-12-23", 100).unwrap(), 100);
+        assert_eq!(store.add_upload_bytes("2026-12-23", 50).unwrap(), 150);
+        assert_eq!(store.quota_used("2026-12-23").unwrap(), 150);
+        // New day starts from zero even before the next upload.
+        assert_eq!(store.quota_used("2026-12-24").unwrap(), 0);
+        assert_eq!(store.add_upload_bytes("2026-12-24", 7).unwrap(), 7);
+        assert_eq!(store.quota_used("2026-12-24").unwrap(), 7);
+    }
 
     #[test]
     fn base_pending_and_conflict_roundtrip() {

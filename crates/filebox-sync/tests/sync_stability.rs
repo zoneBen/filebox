@@ -27,6 +27,7 @@ fn engine(root: &Path, backend: Arc<dyn RemoteBackend>, store: Arc<SyncStore>) -
             delete_local_missing_remote: false,
             retries: 2,
             retry_base_delay: Duration::from_millis(1),
+            daily_upload_limit_bytes: 0,
         },
         backend,
         store,

@@ -481,6 +481,67 @@ pub(crate) async fn events_subscribe(
     Ok(ok_json(data))
 }
 
+// ---- Sync accounts ----
+
+pub(crate) async fn sync_accounts_list(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, SYNC_ACCOUNTS_LIST, json!({})).await
+}
+
+pub(crate) async fn sync_account_add(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, WebError> {
+    state.require_session(&headers)?;
+    let params = Value::Object(parse_body(&body)?);
+    let data = dispatch(&state, SYNC_ACCOUNT_ADD, params).await?;
+    Ok(ok_json(data))
+}
+
+pub(crate) async fn sync_account_update(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+    body: Bytes,
+) -> Result<Response, WebError> {
+    state.require_session(&headers)?;
+    let patch = Value::Object(parse_body(&body)?);
+    let params = json!({ "account_id": id, "patch": patch });
+    let data = dispatch(&state, SYNC_ACCOUNT_UPDATE, params).await?;
+    Ok(ok_json(data))
+}
+
+pub(crate) async fn sync_account_remove(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        SYNC_ACCOUNT_REMOVE,
+        json!({ "account_id": id }),
+    )
+    .await
+}
+
+pub(crate) async fn sync_account_test(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        SYNC_ACCOUNT_TEST,
+        json!({ "account_id": id }),
+    )
+    .await
+}
+
 // ---- Sync ----
 
 #[derive(Debug, Default, Deserialize)]

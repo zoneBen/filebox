@@ -31,6 +31,8 @@ pub struct EngineConfig {
     pub delete_local_missing_remote: bool,
     pub retries: u32,
     pub retry_base_delay: Duration,
+    /// Daily upload quota in bytes for this target (0 = unlimited).
+    pub daily_upload_limit_bytes: u64,
 }
 
 /// Progress payload for events/status.
@@ -50,6 +52,15 @@ pub struct SyncSummary {
     pub deleted: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// Upload operations postponed by the daily upload quota.
+    #[serde(default)]
+    pub deferred: u64,
+    /// Ciphertext bytes uploaded during this round.
+    #[serde(default)]
+    pub uploaded_bytes: u64,
+    /// Total uploaded bytes counted for the current UTC day.
+    #[serde(default)]
+    pub quota_used_bytes: u64,
     pub scanned_local: usize,
     pub scanned_remote: usize,
     pub started_at: String,
@@ -85,6 +96,47 @@ fn now_unix() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_secs() as i64)
         .unwrap_or(0)
+}
+
+fn current_utc_day() -> String {
+    time::OffsetDateTime::now_utc().date().to_string()
+}
+
+struct QuotaMeter {
+    day: String,
+    limit: u64,
+    used: u64,
+}
+
+impl QuotaMeter {
+    fn remaining(&self) -> u64 {
+        self.limit.saturating_sub(self.used)
+    }
+
+    fn allows(&self, upload_bytes: u64) -> bool {
+        self.limit == 0 || self.used.saturating_add(upload_bytes) <= self.limit
+    }
+}
+
+/// Ciphertext bytes an operation needs to upload.
+fn op_upload_bytes(
+    op: &SyncOp,
+    local: &BTreeMap<String, LocalEntry>,
+    remote: &BTreeMap<String, RemoteEntry>,
+) -> u64 {
+    match op {
+        SyncOp::Upload { path } | SyncOp::KeepLocalUpload { path } => {
+            local.get(path).map(|entry| entry.size).unwrap_or(0)
+        }
+        SyncOp::Conflict { path, .. } => {
+            // Uploads the remote version as a conflict copy and then the
+            // local version over the original.
+            let local_size = local.get(path).map(|entry| entry.size).unwrap_or(0);
+            let remote_size = remote.get(path).map(|entry| entry.size).unwrap_or(0);
+            local_size.saturating_add(remote_size)
+        }
+        _ => 0,
+    }
 }
 
 fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
@@ -259,6 +311,13 @@ impl SyncEngine {
             started_at: started_at.clone(),
             ..SyncSummary::default()
         };
+        let quota_day = current_utc_day();
+        let quota_used = self.store.quota_used(&quota_day)?;
+        let mut quota = QuotaMeter {
+            day: quota_day,
+            limit: self.config.daily_upload_limit_bytes,
+            used: quota_used,
+        };
         emit(
             observer,
             EngineEvent::Phase {
@@ -279,25 +338,51 @@ impl SyncEngine {
                 self.store
                     .insert_pending(op.kind_name(), op.path(), aux.as_deref())?;
             self.store.mark_pending(pending_id, "running", None)?;
-            match self
-                .execute_op(op, &local_map, &remote_map, observer, &mut summary)
-                .await
-            {
-                Ok(()) => {
-                    self.store.mark_pending(pending_id, "done", None)?;
-                }
-                Err(err) => {
-                    summary.errors += 1;
-                    self.store
-                        .mark_pending(pending_id, "failed", Some(&err.to_string()))?;
-                    tracing::warn!(
-                        op = op.kind_name(),
-                        path = op.path(),
-                        error = %err,
-                        "sync operation failed"
-                    );
-                    if err.is_auth() {
-                        abort_round = true;
+            let upload_bytes = op_upload_bytes(op, &local_map, &remote_map);
+            if upload_bytes > 0 && !quota.allows(upload_bytes) {
+                let message = format!(
+                    "daily upload quota exceeded ({} bytes remain, {} needed)",
+                    quota.remaining(),
+                    upload_bytes
+                );
+                self.store
+                    .mark_pending(pending_id, "deferred", Some(&message))?;
+                summary.deferred += 1;
+                tracing::info!(
+                    op = op.kind_name(),
+                    path = op.path(),
+                    needed = upload_bytes,
+                    remaining = quota.remaining(),
+                    "sync upload deferred by daily quota"
+                );
+            } else {
+                match self
+                    .execute_op(
+                        op,
+                        &local_map,
+                        &remote_map,
+                        observer,
+                        &mut summary,
+                        &mut quota,
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        self.store.mark_pending(pending_id, "done", None)?;
+                    }
+                    Err(err) => {
+                        summary.errors += 1;
+                        self.store
+                            .mark_pending(pending_id, "failed", Some(&err.to_string()))?;
+                        tracing::warn!(
+                            op = op.kind_name(),
+                            path = op.path(),
+                            error = %err,
+                            "sync operation failed"
+                        );
+                        if err.is_auth() {
+                            abort_round = true;
+                        }
                     }
                 }
             }
@@ -317,6 +402,7 @@ impl SyncEngine {
             }
         }
 
+        summary.quota_used_bytes = self.store.quota_used(&quota.day)?;
         for entry in &plan.base_refresh {
             self.store.upsert_base(entry)?;
         }
@@ -328,6 +414,17 @@ impl SyncEngine {
         Ok(summary)
     }
 
+    fn record_upload_usage(
+        &self,
+        bytes: u64,
+        summary: &mut SyncSummary,
+        quota: &mut QuotaMeter,
+    ) -> SyncResult<()> {
+        quota.used = self.store.add_upload_bytes(&quota.day, bytes)?;
+        summary.uploaded_bytes = summary.uploaded_bytes.saturating_add(bytes);
+        Ok(())
+    }
+
     async fn execute_op(
         &self,
         op: &SyncOp,
@@ -335,6 +432,7 @@ impl SyncEngine {
         remote: &BTreeMap<String, RemoteEntry>,
         observer: Option<&dyn SyncObserver>,
         summary: &mut SyncSummary,
+        quota: &mut QuotaMeter,
     ) -> SyncResult<()> {
         match op {
             SyncOp::MkDirLocal { path } => {
@@ -364,6 +462,7 @@ impl SyncEngine {
                     &remote_entry,
                     now_unix(),
                 ))?;
+                self.record_upload_usage(local_entry.size, summary, quota)?;
                 summary.uploaded += 1;
             }
             SyncOp::Download { path } => {
@@ -454,6 +553,7 @@ impl SyncEngine {
                     &conflict_remote,
                     now_unix(),
                 ))?;
+                self.record_upload_usage(conflict_local.size, summary, quota)?;
                 summary.uploaded += 1;
                 // 3. Upload local version over the remote original (local wins name).
                 let local_src = safe_join(&self.config.vault_root, path)?;
@@ -467,6 +567,7 @@ impl SyncEngine {
                     &remote_after,
                     now_unix(),
                 ))?;
+                self.record_upload_usage(local_entry.size, summary, quota)?;
                 summary.uploaded += 1;
             }
             SyncOp::KeepLocalUpload { path } => {
@@ -485,6 +586,7 @@ impl SyncEngine {
                     now_unix(),
                 ))?;
                 self.store.record_conflict(path, path, true)?;
+                self.record_upload_usage(local_entry.size, summary, quota)?;
                 summary.conflicts += 1;
                 summary.uploaded += 1;
                 emit(

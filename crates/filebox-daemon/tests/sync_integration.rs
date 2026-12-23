@@ -248,6 +248,7 @@ async fn daemon_sync_target_lifecycle_with_webdav_mock() {
             SYNC_TARGET_ADD,
             &SyncTargetAddParams {
                 vault_id: vault.id.clone(),
+                account_id: None,
                 name: "Test NAS".into(),
                 backend: "webdav".into(),
                 root: "/filebox/backup".into(),
@@ -382,4 +383,117 @@ async fn daemon_sync_target_lifecycle_with_webdav_mock() {
 
     let _ = fixture.shutdown().await;
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn daemon_sync_accounts_are_shared_and_removed_when_unused() {
+    let mut fixture = DaemonFixture::start().await;
+    let storage = fixture.temp.path().join("vault-accounts");
+    let vault = fixture.create_vault("AccountsVault", storage).await;
+
+    let account: SyncAccountInfo = fixture
+        .client
+        .call_with_params(
+            SYNC_ACCOUNT_ADD,
+            &SyncAccountAddParams {
+                name: "Shared NAS".into(),
+                backend: "webdav".into(),
+                config: json!({"url": "http://127.0.0.1:1/dav", "username": "alice"}),
+                secrets: json!({"password": "secret"}),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(account.name, "Shared NAS");
+    assert!(account.has_secret);
+    assert_eq!(account.target_count, 0);
+    assert!(account.config.get("password").is_none());
+
+    let tested: SyncTargetTestResult = fixture
+        .client
+        .call_with_params(SYNC_ACCOUNT_TEST, &json!({"account_id": account.id}))
+        .await
+        .unwrap();
+    // Connection to a non-existent host is expected to fail, but the RPC itself works.
+    assert!(!tested.ok || tested.latency_ms > 0);
+
+    let mut target_ids = Vec::new();
+    for (index, name) in ["Target A", "Target B"].into_iter().enumerate() {
+        let target: SyncTargetInfo = fixture
+            .client
+            .call_with_params(
+                SYNC_TARGET_ADD,
+                &SyncTargetAddParams {
+                    vault_id: vault.id.clone(),
+                    account_id: Some(account.id.clone()),
+                    name: name.into(),
+                    backend: String::new(),
+                    root: format!("/backup-{index}"),
+                    config: serde_json::Value::Null,
+                    secrets: serde_json::Value::Null,
+                    options: SyncTargetOptions::default(),
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(target.account_id, account.id);
+        assert_eq!(target.account_name, "Shared NAS");
+        target_ids.push(target.id);
+    }
+
+    let accounts: Vec<SyncAccountInfo> = fixture
+        .client
+        .call_with_params(SYNC_ACCOUNTS_LIST, &json!({}))
+        .await
+        .unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].target_count, 2);
+
+    // An account in use cannot be removed.
+    let err = fixture
+        .client
+        .call_with_params::<SyncAccountIdParams, serde_json::Value>(
+            SYNC_ACCOUNT_REMOVE,
+            &SyncAccountIdParams {
+                account_id: account.id.clone(),
+            },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.rpc().and_then(|rpc| rpc.kind()),
+        Some("SYNC_ACCOUNT_IN_USE")
+    );
+
+    for target_id in target_ids {
+        let _: serde_json::Value = fixture
+            .client
+            .call_with_params(
+                SYNC_TARGET_REMOVE,
+                &SyncTargetRemoveParams {
+                    target_id,
+                    delete_state_db: true,
+                },
+            )
+            .await
+            .unwrap();
+    }
+    let _: serde_json::Value = fixture
+        .client
+        .call_with_params(
+            SYNC_ACCOUNT_REMOVE,
+            &SyncAccountIdParams {
+                account_id: account.id.clone(),
+            },
+        )
+        .await
+        .unwrap();
+    let accounts: Vec<SyncAccountInfo> = fixture
+        .client
+        .call_with_params(SYNC_ACCOUNTS_LIST, &json!({}))
+        .await
+        .unwrap();
+    assert!(accounts.is_empty());
+
+    let _ = fixture.shutdown().await;
 }

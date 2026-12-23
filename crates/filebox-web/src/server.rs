@@ -229,6 +229,15 @@ fn build_router(state: Arc<WebState>) -> Router {
             get(api::config_get).patch(api::config_update),
         )
         .route(
+            "/api/sync/accounts",
+            get(api::sync_accounts_list).post(api::sync_account_add),
+        )
+        .route(
+            "/api/sync/accounts/{id}",
+            axum::routing::patch(api::sync_account_update).delete(api::sync_account_remove),
+        )
+        .route("/api/sync/accounts/{id}/test", post(api::sync_account_test))
+        .route(
             "/api/sync/targets",
             get(api::sync_targets_list).post(api::sync_target_add),
         )

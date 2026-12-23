@@ -54,6 +54,10 @@ impl Harness {
     }
 
     fn engine(&self) -> SyncEngine {
+        self.engine_with_limit(0)
+    }
+
+    fn engine_with_limit(&self, daily_upload_limit_bytes: u64) -> SyncEngine {
         SyncEngine::new(
             EngineConfig {
                 vault_id: "vault-1".to_string(),
@@ -67,6 +71,7 @@ impl Harness {
                 delete_local_missing_remote: false,
                 retries: 2,
                 retry_base_delay: Duration::from_millis(1),
+                daily_upload_limit_bytes,
             },
             self.backend.clone(),
             self.store.clone(),
@@ -330,6 +335,7 @@ async fn corrupted_remote_partial_files_are_ignored_and_db_persists() {
             delete_local_missing_remote: false,
             retries: 1,
             retry_base_delay: Duration::from_millis(1),
+            daily_upload_limit_bytes: 0,
         },
         h.backend.clone(),
         store2,
@@ -343,4 +349,42 @@ async fn corrupted_remote_partial_files_are_ignored_and_db_persists() {
         h.store.get_meta("vault_id").unwrap().as_deref(),
         Some("vault-1")
     );
+}
+
+#[tokio::test]
+async fn daily_upload_quota_defers_uploads_and_resumes_next_day() {
+    let h = Harness::new();
+    h.write("a.bin", b"0123456789");
+    h.write("b.bin", b"abcdefghij");
+    let engine = h.engine_with_limit(15);
+
+    let first = engine.run_once(None).await.unwrap();
+    assert_eq!(first.errors, 0);
+    assert_eq!(first.uploaded, 1);
+    assert_eq!(first.deferred, 1);
+    assert_eq!(first.uploaded_bytes, 10);
+    assert_eq!(first.quota_used_bytes, 10);
+    assert!(h.backend.contains("a.bin"));
+    assert!(!h.backend.contains("b.bin"));
+    assert!(!h.store.load_base().unwrap().contains_key("b.bin"));
+
+    // Same day: the remaining quota (5 bytes) is too small for b.bin.
+    let second = engine.run_once(None).await.unwrap();
+    assert_eq!(second.uploaded, 0);
+    assert_eq!(second.deferred, 1);
+    assert_eq!(second.errors, 0);
+    assert_eq!(second.quota_used_bytes, 10);
+    assert!(!h.backend.contains("b.bin"));
+
+    // New UTC day resets the counter; deferred work is picked up again.
+    h.store.set_meta("quota_day", "2000-01-01").unwrap();
+    h.store.set_meta("quota_used_bytes", "15").unwrap();
+    let third = engine.run_once(None).await.unwrap();
+    assert_eq!(third.errors, 0);
+    assert_eq!(third.uploaded, 1);
+    assert_eq!(third.deferred, 0);
+    assert_eq!(third.uploaded_bytes, 10);
+    assert_eq!(third.quota_used_bytes, 10);
+    assert_eq!(h.backend.get_file("b.bin").unwrap(), b"abcdefghij");
+    assert!(h.store.load_base().unwrap().contains_key("b.bin"));
 }

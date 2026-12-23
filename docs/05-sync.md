@@ -339,6 +339,13 @@ crates/filebox-sync/
 - 删除保险箱前若仍有同步目标会被拒绝（`VAULT_HAS_SYNC_TARGETS`）；删除目标可选择同时删除状态库（含 -wal/-shm）。
 - 当前限制：启动后首次定时同步按 `interval_secs` 计时（不额外立即全量同步；GUI 保存时默认“保存后立即同步”）；远端残留的过期 `.filebox-part` 会扫描时忽略但尚未自动清理超过 24h 的旧临时文件。
 
+### 12.6 账户共享、失败重试与每日上传配额
+
+- **共享同步账户**：连接信息与凭据抽象为 `SyncAccountRecord`（`config/sync_accounts.json`，不含密码）与 `credentials.json`（按 account id 存储，0600）。`SyncTargetRecord.account_id` 引用账户；远端根目录、同步方向、间隔、排除规则、删除策略、启用开关与每日上传配额保留在每个目标上。多个目标的 `.filebox` 状态库与挂载同步互不影响。旧版把 `backend/config/secrets` 内联在目标中的 `sync_targets.json` 会在首次加载时自动迁移（相同后端+配置+凭据合并为一个账户）并清理旧目标凭据键。账户 API：`sync.accounts.list` / `sync.account.add` / `sync.account.update` / `sync.account.remove` / `sync.account.test`（HTTP `/api/sync/accounts...`）；仍被目标引用的账户拒绝删除（`SYNC_ACCOUNT_IN_USE`）。
+- **传输重试与失败续传**：单操作使用指数退避（默认 5 次重试，500ms 起，仅 `Retryable` 错误），失败写入 `pending_ops`（`state='failed'` + `last_error` + `attempts`）且不推进基线，下轮按实际状态重新比对自动续传。worker 在整轮失败（含部分操作失败 `errors>0`）后按 15s、30s…上限 15min 的指数退避自动重试并更新 `next_planned_at`；认证/配置错误同样退避重试，成功后清零失败计数。部分失败时状态置为 `error` 并保留最近结果，界面可在修复网络后看到错误并在下次重试自动恢复。
+- **每日上传配额**：目标选项 `daily_upload_limit_bytes`（0 表示不限，界面支持 MB/GB 输入）按 UTC 日统计**成功上传的密文字节**（含冲突副本上传），计数持久化在目标状态库 `meta`（`quota_day` / `quota_used_bytes`）。执行上传前按操作所需总字节预检；超出剩余配额的操作记为 `pending_ops.state='deferred'` 并写入原因，不计错误、不推进基线，其它下载/删除操作照常执行；次日 UTC 0 点计数自动归零后重新同步。worker 遇到 `deferred>0` 时把下次运行安排在 UTC 午夜后（+5s）。`SyncSummary` 新增 `deferred`/`uploaded_bytes`/`quota_used_bytes`，界面显示今日上传量、延后上传数量与提示。
+- **前端**：Sync Tab 新增共享账户面板（新增/编辑/删除/测试连接，显示被多少目标使用）；添加/编辑目标向导先选择已有账户（或内联新建账户），其余字段为挂载级参数，并新增每日上传配额输入（MB/GB，0 为不限）；目标卡片显示账户名、今日上传量与延后提示。
+
 ### 12.5 前端 Sync Tab
 
 - `stores/sync.ts` 缓存各 vault 的同步目标/状态/冲突；`SyncTab` 展示目标卡片（后端/Mode 徽标、状态、上次同步、最近结果统计、运行进度条与当前路径、错误）、操作（立即同步、暂停/恢复、测试连接、编辑、删除确认、冲突列表）。

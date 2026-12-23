@@ -24,6 +24,12 @@ pub const MOUNT_UNMOUNT: &str = "mount.unmount";
 pub const MOUNT_LIST: &str = "mount.list";
 pub const MOUNT_CANDIDATES: &str = "mount.candidates";
 
+pub const SYNC_ACCOUNTS_LIST: &str = "sync.accounts.list";
+pub const SYNC_ACCOUNT_ADD: &str = "sync.account.add";
+pub const SYNC_ACCOUNT_UPDATE: &str = "sync.account.update";
+pub const SYNC_ACCOUNT_REMOVE: &str = "sync.account.remove";
+pub const SYNC_ACCOUNT_TEST: &str = "sync.account.test";
+
 pub const SYNC_TARGETS_LIST: &str = "sync.targets.list";
 pub const SYNC_TARGET_ADD: &str = "sync.target.add";
 pub const SYNC_TARGET_UPDATE: &str = "sync.target.update";
@@ -284,6 +290,59 @@ pub struct ConfigUpdateParams {
     pub web_port: Option<u16>,
 }
 
+/// Reusable sync account (backend endpoint and credentials, no secrets here).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncAccountInfo {
+    pub id: String,
+    pub name: String,
+    /// `webdav`, `ftp` or `sftp`.
+    pub backend: String,
+    /// Backend-specific non-secret options (URL, host, port, username, etc).
+    pub config: Value,
+    pub has_secret: bool,
+    #[serde(default)]
+    pub target_count: u64,
+}
+
+/// `sync.account.add` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncAccountAddParams {
+    pub name: String,
+    /// `webdav`, `ftp` or `sftp`.
+    pub backend: String,
+    #[serde(default)]
+    pub config: Value,
+    /// Backend-specific secrets (`password` for WebDAV/FTP/SFTP).
+    #[serde(default)]
+    pub secrets: Value,
+}
+
+/// Partial update for a sync account.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SyncAccountPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secrets: Option<Value>,
+}
+
+/// `sync.account.update` params.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncAccountUpdateParams {
+    pub account_id: String,
+    pub patch: SyncAccountPatch,
+}
+
+/// Params containing only an account id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncAccountIdParams {
+    pub account_id: String,
+}
+
 /// Options for a sync target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -299,6 +358,9 @@ pub struct SyncTargetOptions {
     pub delete_remote_missing_local: bool,
     #[serde(default)]
     pub delete_local_missing_remote: bool,
+    /// Daily upload quota in bytes (0 = unlimited).
+    #[serde(default)]
+    pub daily_upload_limit_bytes: u64,
     pub exclude: Vec<String>,
 }
 
@@ -316,6 +378,7 @@ impl Default for SyncTargetOptions {
             direction: "bidirectional".to_string(),
             delete_remote_missing_local: false,
             delete_local_missing_remote: false,
+            daily_upload_limit_bytes: 0,
             exclude: Vec::new(),
         }
     }
@@ -326,7 +389,12 @@ impl Default for SyncTargetOptions {
 pub struct SyncTargetAddParams {
     pub vault_id: String,
     pub name: String,
-    /// `webdav`, `ftp` or `sftp`.
+    /// Existing account id. When omitted, `backend`/`config`/`secrets` are
+    /// used to create a dedicated account for backward compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
+    /// `webdav`, `ftp` or `sftp` (legacy inline account creation).
+    #[serde(default)]
     pub backend: String,
     #[serde(default)]
     pub root: String,
@@ -345,6 +413,8 @@ pub struct SyncTargetAddParams {
 pub struct SyncTargetPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backend: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -367,6 +437,8 @@ pub struct SyncTargetPatch {
     pub delete_remote_missing_local: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_local_missing_remote: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_upload_limit_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
 }
@@ -431,6 +503,15 @@ pub struct SyncSummaryInfo {
     pub deleted: u64,
     pub conflicts: u64,
     pub errors: u64,
+    /// Operations deferred because the daily upload quota was reached.
+    #[serde(default)]
+    pub deferred: u64,
+    /// Ciphertext bytes uploaded in this round.
+    #[serde(default)]
+    pub uploaded_bytes: u64,
+    /// Daily upload bytes used so far (UTC day).
+    #[serde(default)]
+    pub quota_used_bytes: u64,
     pub scanned_local: usize,
     pub scanned_remote: usize,
     pub started_at: String,
@@ -478,6 +559,10 @@ pub struct SyncTargetInfo {
     pub id: String,
     pub vault_id: String,
     pub name: String,
+    #[serde(default)]
+    pub account_id: String,
+    #[serde(default)]
+    pub account_name: String,
     pub backend: String,
     pub root: String,
     pub enabled: bool,
@@ -490,6 +575,8 @@ pub struct SyncTargetInfo {
     pub delete_remote_missing_local: bool,
     #[serde(default)]
     pub delete_local_missing_remote: bool,
+    #[serde(default)]
+    pub daily_upload_limit_bytes: u64,
     pub exclude: Vec<String>,
     pub config: Value,
     pub has_secret: bool,

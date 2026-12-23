@@ -8,8 +8,9 @@ use filebox_core::config::AppPaths;
 use filebox_core::repo::temp::write_atomic;
 use filebox_ipc::events::{ConflictEvent, SyncEvent, EVENT_CONFLICT, EVENT_SYNC};
 use filebox_ipc::methods::{
-    ConflictRecordInfo, SyncProgress, SyncRunState, SyncStatusInfo, SyncSummaryInfo,
-    SyncTargetAddParams, SyncTargetInfo, SyncTargetPatch, SyncTargetTestResult,
+    ConflictRecordInfo, SyncAccountAddParams, SyncAccountInfo, SyncAccountPatch, SyncProgress,
+    SyncRunState, SyncStatusInfo, SyncSummaryInfo, SyncTargetAddParams, SyncTargetInfo,
+    SyncTargetPatch, SyncTargetTestResult,
 };
 use filebox_mount::{PathChanged, VfsEventSink};
 use filebox_sync::transfer::unix_to_rfc3339;
@@ -65,12 +66,68 @@ fn new_target_id() -> String {
     hex::encode(bytes)
 }
 
+/// Persisted sync account (backend endpoint and non-secret options).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SyncAccountRecord {
+    pub id: String,
+    pub name: String,
+    pub backend: String,
+    #[serde(default)]
+    pub config: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SyncAccountsFile {
+    #[serde(default = "default_version")]
+    version: u32,
+    #[serde(default)]
+    accounts: Vec<SyncAccountRecord>,
+}
+
+impl Default for SyncAccountsFile {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            accounts: Vec::new(),
+        }
+    }
+}
+
+impl SyncAccountsFile {
+    fn path(paths: &AppPaths) -> std::path::PathBuf {
+        paths.config_dir().join("sync_accounts.json")
+    }
+
+    fn load_or_default(paths: &AppPaths) -> Result<Self, DaemonError> {
+        let path = Self::path(paths);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|err| {
+                DaemonError::Config(format!("sync_accounts.json is malformed: {err}"))
+            }),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(err) => Err(DaemonError::Io(err)),
+        }
+    }
+
+    fn save(&self, paths: &AppPaths) -> Result<(), DaemonError> {
+        let text = serde_json::to_string_pretty(self)
+            .map_err(|err| DaemonError::Config(format!("failed to serialize accounts: {err}")))?;
+        write_atomic(&Self::path(paths), text.as_bytes())?;
+        Ok(())
+    }
+}
+
 /// Persisted sync target configuration (contains no secrets).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SyncTargetRecord {
     pub id: String,
     pub vault_id: String,
     pub name: String,
+    /// Shared account providing backend endpoint and credentials.
+    #[serde(default)]
+    pub account_id: String,
+    /// Legacy inline backend (only used when `account_id` is empty).
+    #[serde(default)]
     pub backend: String,
     #[serde(default)]
     pub root: String,
@@ -88,6 +145,8 @@ pub struct SyncTargetRecord {
     pub delete_remote_missing_local: bool,
     #[serde(default)]
     pub delete_local_missing_remote: bool,
+    #[serde(default)]
+    pub daily_upload_limit_bytes: u64,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
@@ -196,7 +255,9 @@ enum WorkerCommand {
 
 /// Sync configuration, status and worker handles held by `AppState`.
 pub struct SyncManager {
+    accounts: Vec<SyncAccountRecord>,
     targets: Vec<SyncTargetRecord>,
+    /// Credentials keyed by account id.
     credentials: HashMap<String, Value>,
     statuses: HashMap<String, Arc<Mutex<SyncStatusInfo>>>,
     triggers: HashMap<String, mpsc::UnboundedSender<WorkerCommand>>,
@@ -204,12 +265,117 @@ pub struct SyncManager {
     started: bool,
 }
 
+fn migrate_legacy_accounts(
+    accounts: &mut Vec<SyncAccountRecord>,
+    targets: &mut [SyncTargetRecord],
+    credentials: &mut HashMap<String, Value>,
+) -> (bool, bool, bool) {
+    let mut changed_accounts = false;
+    let mut changed_targets = false;
+    let mut changed_credentials = false;
+    let mut by_fingerprint: HashMap<String, String> = HashMap::new();
+
+    for target in targets.iter_mut() {
+        let has_account = !target.account_id.is_empty()
+            && accounts
+                .iter()
+                .any(|account| account.id == target.account_id);
+        if has_account {
+            // Clean up any leftover credential stored under the old target id.
+            if credentials.remove(&target.id).is_some() {
+                changed_credentials = true;
+            }
+            continue;
+        }
+        let legacy_secret = credentials.remove(&target.id);
+        if legacy_secret.is_some() {
+            changed_credentials = true;
+        }
+        let secret = legacy_secret
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        let config = if target.config.is_object() {
+            target.config.clone()
+        } else {
+            json!({})
+        };
+        let fingerprint = format!(
+            "{}|{}|{}",
+            target.backend,
+            serde_json::to_string(&config).unwrap_or_default(),
+            serde_json::to_string(&secret).unwrap_or_default()
+        );
+        let account_id = if let Some(existing) = by_fingerprint.get(&fingerprint) {
+            existing.clone()
+        } else if let Some(existing) = accounts.iter().find(|account| {
+            account.backend == target.backend
+                && account.config == config
+                && credentials
+                    .get(&account.id)
+                    .map(|stored| stored == &secret)
+                    .unwrap_or(false)
+        }) {
+            let id = existing.id.clone();
+            by_fingerprint.insert(fingerprint, id.clone());
+            id
+        } else {
+            let id = new_target_id();
+            let account = SyncAccountRecord {
+                id: id.clone(),
+                name: target.name.clone(),
+                backend: target.backend.clone(),
+                config,
+            };
+            accounts.push(account);
+            credentials.insert(id.clone(), secret);
+            changed_accounts = true;
+            changed_credentials = true;
+            by_fingerprint.insert(fingerprint, id.clone());
+            id
+        };
+        target.account_id = account_id;
+        // The account now owns the endpoint config; drop the legacy copy so
+        // later edits through the account update every target consistently.
+        if target.config != json!({}) {
+            target.config = json!({});
+            changed_targets = true;
+        }
+    }
+    (changed_accounts, changed_targets, changed_credentials)
+}
+
 impl SyncManager {
-    /// Load targets and credentials from disk.
+    /// Load accounts, targets and credentials from disk, migrating legacy
+    /// target-embedded configs/secrets into shared accounts.
     pub fn load(paths: &AppPaths) -> Result<Self, DaemonError> {
-        let targets = SyncTargetsFile::load_or_default(paths)?.targets;
-        let credentials = CredentialsFile::load_or_default(paths)?.credentials;
+        let mut targets = SyncTargetsFile::load_or_default(paths)?.targets;
+        let mut accounts = SyncAccountsFile::load_or_default(paths)?.accounts;
+        let mut credentials = CredentialsFile::load_or_default(paths)?.credentials;
+        let (changed_accounts, changed_targets, changed_credentials) =
+            migrate_legacy_accounts(&mut accounts, &mut targets, &mut credentials);
+        if changed_accounts {
+            SyncAccountsFile {
+                version: 1,
+                accounts: accounts.clone(),
+            }
+            .save(paths)?;
+        }
+        if changed_targets {
+            SyncTargetsFile {
+                version: 1,
+                targets: targets.clone(),
+            }
+            .save(paths)?;
+        }
+        if changed_credentials {
+            CredentialsFile {
+                version: 1,
+                credentials: credentials.clone(),
+            }
+            .save(paths)?;
+        }
         Ok(Self {
+            accounts,
             targets,
             credentials,
             statuses: HashMap::new(),
@@ -217,6 +383,14 @@ impl SyncManager {
             workers: HashMap::new(),
             started: false,
         })
+    }
+
+    fn save_accounts(&self, paths: &AppPaths) -> Result<(), DaemonError> {
+        SyncAccountsFile {
+            version: 1,
+            accounts: self.accounts.clone(),
+        }
+        .save(paths)
     }
 
     fn save_targets(&self, paths: &AppPaths) -> Result<(), DaemonError> {
@@ -264,6 +438,214 @@ impl SyncManager {
         snapshot
     }
 
+    /// All sync accounts with secret presence and target usage counts.
+    pub fn list_accounts(&self) -> Vec<SyncAccountInfo> {
+        self.accounts
+            .iter()
+            .map(|account| {
+                let has_secret = self
+                    .credentials
+                    .get(&account.id)
+                    .map(|value| !value.is_null())
+                    .unwrap_or(false);
+                let target_count = self
+                    .targets
+                    .iter()
+                    .filter(|target| target.account_id == account.id)
+                    .count() as u64;
+                SyncAccountInfo {
+                    id: account.id.clone(),
+                    name: account.name.clone(),
+                    backend: account.backend.clone(),
+                    config: account.config.clone(),
+                    has_secret,
+                    target_count,
+                }
+            })
+            .collect()
+    }
+
+    fn account_clone(&self, account_id: &str) -> Option<SyncAccountRecord> {
+        self.accounts
+            .iter()
+            .find(|account| account.id == account_id)
+            .cloned()
+    }
+
+    fn account_secret(&self, account_id: &str) -> Value {
+        self.credentials
+            .get(account_id)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Add a reusable sync account and its credentials.
+    pub fn add_account(
+        &mut self,
+        paths: &AppPaths,
+        params: SyncAccountAddParams,
+    ) -> Result<SyncAccountRecord, DaemonError> {
+        let name = params.name.trim().to_string();
+        if name.is_empty() {
+            return Err(DaemonError::InvalidParams(
+                "account name must not be empty".to_string(),
+            ));
+        }
+        if !params.config.is_object() {
+            return Err(DaemonError::InvalidParams(
+                "config must be a JSON object".to_string(),
+            ));
+        }
+        let secrets = if params.secrets.is_null() {
+            json!({})
+        } else {
+            params.secrets
+        };
+        if !secrets.is_object() {
+            return Err(DaemonError::InvalidParams(
+                "secrets must be a JSON object".to_string(),
+            ));
+        }
+        let account = SyncAccountRecord {
+            id: new_target_id(),
+            name,
+            backend: params.backend,
+            config: params.config,
+        };
+        validate_account_config(&account, &secrets)?;
+        self.accounts.push(account.clone());
+        self.credentials.insert(account.id.clone(), secrets);
+        if let Err(err) = self.save_accounts(paths) {
+            self.accounts.pop();
+            self.credentials.remove(&account.id);
+            return Err(err);
+        }
+        if let Err(err) = self.save_credentials(paths) {
+            self.accounts.retain(|item| item.id != account.id);
+            self.credentials.remove(&account.id);
+            let _ = self.save_accounts(paths);
+            return Err(err);
+        }
+        Ok(account)
+    }
+
+    /// Update a reusable sync account and optionally its credentials.
+    pub fn update_account(
+        &mut self,
+        paths: &AppPaths,
+        account_id: &str,
+        patch: SyncAccountPatch,
+    ) -> Result<SyncAccountRecord, DaemonError> {
+        let index = self
+            .accounts
+            .iter()
+            .position(|account| account.id == account_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync account not found"))?;
+        let previous = self.accounts[index].clone();
+        let previous_secret = self.credentials.get(account_id).cloned();
+        let mut candidate = previous.clone();
+        if let Some(name) = patch.name {
+            let trimmed = name.trim().to_string();
+            if trimmed.is_empty() {
+                return Err(DaemonError::InvalidParams(
+                    "account name must not be empty".to_string(),
+                ));
+            }
+            candidate.name = trimmed;
+        }
+        if let Some(backend) = patch.backend {
+            candidate.backend = backend;
+        }
+        if let Some(config) = patch.config {
+            if !config.is_object() {
+                return Err(DaemonError::InvalidParams(
+                    "config must be a JSON object".to_string(),
+                ));
+            }
+            candidate.config = config;
+        }
+        let secrets = match patch.secrets.as_ref() {
+            Some(value) if !value.is_null() => {
+                if !value.is_object() {
+                    return Err(DaemonError::InvalidParams(
+                        "secrets must be a JSON object".to_string(),
+                    ));
+                }
+                value.clone()
+            }
+            _ => previous_secret.clone().unwrap_or_else(|| json!({})),
+        };
+        validate_account_config(&candidate, &secrets)?;
+        self.accounts[index] = candidate.clone();
+        if patch.secrets.as_ref().is_some_and(|value| !value.is_null()) {
+            self.credentials.insert(account_id.to_string(), secrets);
+        }
+        if let Err(err) = self.save_accounts(paths) {
+            self.accounts[index] = previous;
+            if let Some(secret) = previous_secret {
+                self.credentials.insert(account_id.to_string(), secret);
+            }
+            return Err(err);
+        }
+        if let Err(err) = self.save_credentials(paths) {
+            self.accounts[index] = previous;
+            if let Some(secret) = previous_secret {
+                self.credentials.insert(account_id.to_string(), secret);
+            }
+            let _ = self.save_accounts(paths);
+            return Err(err);
+        }
+        // Keep target legacy backend fields consistent for callers that read them.
+        for target in &mut self.targets {
+            if target.account_id == account_id {
+                target.backend = candidate.backend.clone();
+            }
+        }
+        let _ = self.save_targets(paths);
+        Ok(candidate)
+    }
+
+    /// Remove an unused sync account.
+    pub fn remove_account(
+        &mut self,
+        paths: &AppPaths,
+        account_id: &str,
+    ) -> Result<(), DaemonError> {
+        if self
+            .targets
+            .iter()
+            .any(|target| target.account_id == account_id)
+        {
+            return Err(DaemonError::business(
+                "SYNC_ACCOUNT_IN_USE",
+                "sync account is still used by one or more sync targets",
+            ));
+        }
+        let index = self
+            .accounts
+            .iter()
+            .position(|account| account.id == account_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync account not found"))?;
+        let previous = self.accounts.remove(index);
+        let previous_secret = self.credentials.remove(account_id);
+        if let Err(err) = self.save_accounts(paths) {
+            self.accounts.insert(index, previous);
+            if let Some(secret) = previous_secret {
+                self.credentials.insert(account_id.to_string(), secret);
+            }
+            return Err(err);
+        }
+        if let Err(err) = self.save_credentials(paths) {
+            self.accounts.insert(index, previous);
+            if let Some(secret) = previous_secret {
+                self.credentials.insert(account_id.to_string(), secret);
+            }
+            let _ = self.save_accounts(paths);
+            return Err(err);
+        }
+        Ok(())
+    }
+
     /// All targets optionally filtered by vault.
     pub fn list_targets(&mut self, vault_id: Option<&str>) -> Vec<SyncTargetInfo> {
         let records: Vec<SyncTargetRecord> = self
@@ -275,16 +657,37 @@ impl SyncManager {
         let mut out = Vec::new();
         for record in records {
             let status = self.status_snapshot(&record);
-            let has_secret = self
-                .credentials
-                .get(&record.id)
-                .map(|value| !value.is_null())
-                .unwrap_or(false);
+            let account = self.account_clone(&record.account_id);
+            let (account_name, backend, config, has_secret) = match account {
+                Some(account) => {
+                    let has_secret = self
+                        .credentials
+                        .get(&account.id)
+                        .map(|value| !value.is_null())
+                        .unwrap_or(false);
+                    (account.name, account.backend, account.config, has_secret)
+                }
+                None => {
+                    let has_secret = self
+                        .credentials
+                        .get(&record.id)
+                        .map(|value| !value.is_null())
+                        .unwrap_or(false);
+                    (
+                        record.name.clone(),
+                        record.backend.clone(),
+                        record.config.clone(),
+                        has_secret,
+                    )
+                }
+            };
             out.push(SyncTargetInfo {
                 id: record.id.clone(),
                 vault_id: record.vault_id.clone(),
                 name: record.name.clone(),
-                backend: record.backend.clone(),
+                account_id: record.account_id.clone(),
+                account_name,
+                backend,
                 root: record.root.clone(),
                 enabled: record.enabled,
                 auto_sync: record.auto_sync,
@@ -293,8 +696,9 @@ impl SyncManager {
                 direction: record.direction.clone(),
                 delete_remote_missing_local: record.delete_remote_missing_local,
                 delete_local_missing_remote: record.delete_local_missing_remote,
+                daily_upload_limit_bytes: record.daily_upload_limit_bytes,
                 exclude: record.exclude.clone(),
-                config: record.config.clone(),
+                config,
                 has_secret,
                 status,
             });
@@ -313,7 +717,10 @@ impl SyncManager {
         Ok(self.status_snapshot(&record))
     }
 
-    /// Add a target and its credentials.
+    /// Add a target linked to a shared account.
+    ///
+    /// Legacy callers that pass `backend`/`config`/`secrets` inline get a
+    /// dedicated account created transparently.
     pub fn add_target(
         &mut self,
         paths: &AppPaths,
@@ -325,70 +732,120 @@ impl SyncManager {
                 "target name must not be empty".to_string(),
             ));
         }
-        let record_id = new_target_id();
-        let record = SyncTargetRecord {
-            id: record_id.clone(),
-            vault_id: params.vault_id,
-            name,
-            backend: params.backend,
-            root: params.root.trim().to_string(),
-            enabled: params.options.enabled,
-            auto_sync: params.options.auto_sync,
-            interval_secs: params.options.interval_secs,
-            conflict_policy: if params.options.conflict_policy.trim().is_empty() {
-                "keep_both".to_string()
-            } else {
-                params.options.conflict_policy
-            },
-            direction: if params.options.direction.trim().is_empty() {
-                "bidirectional".to_string()
-            } else {
-                params.options.direction
-            },
-            delete_remote_missing_local: params.options.delete_remote_missing_local,
-            delete_local_missing_remote: params.options.delete_local_missing_remote,
-            exclude: params.options.exclude,
-            config: if params.config.is_null() {
-                json!({})
-            } else {
-                params.config
-            },
+        let conflict_policy = if params.options.conflict_policy.trim().is_empty() {
+            "keep_both".to_string()
+        } else {
+            params.options.conflict_policy
         };
-        if record.conflict_policy != "keep_both" {
+        if conflict_policy != "keep_both" {
             return Err(DaemonError::InvalidParams(
                 "conflict_policy must be keep_both in v1".to_string(),
             ));
         }
-        validate_direction(&record.direction)?;
-        if !record.config.is_object() {
-            return Err(DaemonError::InvalidParams(
-                "config must be a JSON object".to_string(),
-            ));
-        }
-        let secrets = if params.secrets.is_null() {
-            json!({})
+        let direction = if params.options.direction.trim().is_empty() {
+            "bidirectional".to_string()
         } else {
-            params.secrets
+            params.options.direction
         };
-        validate_backend_config(&record, &secrets)?;
+        validate_direction(&direction)?;
+        let root = params.root.trim().to_string();
+
+        let (account, secret, new_account, new_secret) = if let Some(account_id) = params
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let account = self.account_clone(account_id).ok_or_else(|| {
+                DaemonError::InvalidParams(format!("sync account not found: {account_id}"))
+            })?;
+            let secret = self.account_secret(&account.id);
+            (account, secret, false, false)
+        } else {
+            if !params.config.is_object() {
+                return Err(DaemonError::InvalidParams(
+                    "config must be a JSON object".to_string(),
+                ));
+            }
+            let secret = if params.secrets.is_null() {
+                json!({})
+            } else {
+                params.secrets
+            };
+            if !secret.is_object() {
+                return Err(DaemonError::InvalidParams(
+                    "secrets must be a JSON object".to_string(),
+                ));
+            }
+            let account = SyncAccountRecord {
+                id: new_target_id(),
+                name: name.clone(),
+                backend: params.backend,
+                config: params.config,
+            };
+            validate_account_config(&account, &secret)?;
+            (account, secret, true, true)
+        };
+
+        let record_id = new_target_id();
+        let record = SyncTargetRecord {
+            id: record_id,
+            vault_id: params.vault_id,
+            name,
+            account_id: account.id.clone(),
+            backend: account.backend.clone(),
+            root,
+            enabled: params.options.enabled,
+            auto_sync: params.options.auto_sync,
+            interval_secs: params.options.interval_secs,
+            conflict_policy,
+            direction,
+            delete_remote_missing_local: params.options.delete_remote_missing_local,
+            delete_local_missing_remote: params.options.delete_local_missing_remote,
+            daily_upload_limit_bytes: params.options.daily_upload_limit_bytes,
+            exclude: params.options.exclude,
+            config: json!({}),
+        };
+        validate_target_backend(&account, &record, &secret)?;
+
+        if new_account {
+            self.accounts.push(account.clone());
+            self.credentials.insert(account.id.clone(), secret);
+        }
         self.targets.push(record.clone());
-        self.credentials.insert(record.id.clone(), secrets);
+        if new_account {
+            if let Err(err) = self.save_accounts(paths) {
+                self.accounts.retain(|item| item.id != account.id);
+                self.credentials.remove(&account.id);
+                self.targets.pop();
+                return Err(err);
+            }
+        }
         if let Err(err) = self.save_targets(paths) {
             self.targets.pop();
-            self.credentials.remove(&record.id);
+            if new_account {
+                self.accounts.retain(|item| item.id != account.id);
+                self.credentials.remove(&account.id);
+                let _ = self.save_accounts(paths);
+            }
             return Err(err);
         }
-        if let Err(err) = self.save_credentials(paths) {
-            self.targets.retain(|item| item.id != record.id);
-            self.credentials.remove(&record.id);
-            let _ = self.save_targets(paths);
-            return Err(err);
+        if new_secret {
+            if let Err(err) = self.save_credentials(paths) {
+                self.targets.pop();
+                self.accounts.retain(|item| item.id != account.id);
+                self.credentials.remove(&account.id);
+                let _ = self.save_targets(paths);
+                let _ = self.save_accounts(paths);
+                return Err(err);
+            }
         }
         self.ensure_status(&record);
         Ok(record)
     }
 
-    /// Update a target's non-secret options and optionally its secrets.
+    /// Update a target's options, switch its shared account, or (for legacy
+    /// callers) update the linked account's backend config/secrets inline.
     pub fn update_target(
         &mut self,
         paths: &AppPaths,
@@ -401,8 +858,12 @@ impl SyncManager {
             .position(|record| record.id == target_id)
             .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))?;
         let previous = self.targets[index].clone();
-        let previous_secret = self.credentials.get(target_id).cloned();
+        let previous_account = self.account_clone(&previous.account_id);
+        let previous_secret = previous_account
+            .as_ref()
+            .map(|account| self.account_secret(&account.id));
         let mut candidate = previous.clone();
+
         if let Some(name) = patch.name {
             let trimmed = name.trim().to_string();
             if trimmed.is_empty() {
@@ -412,19 +873,8 @@ impl SyncManager {
             }
             candidate.name = trimmed;
         }
-        if let Some(backend) = patch.backend {
-            candidate.backend = backend;
-        }
         if let Some(root) = patch.root {
             candidate.root = root.trim().to_string();
-        }
-        if let Some(config) = patch.config {
-            if !config.is_object() {
-                return Err(DaemonError::InvalidParams(
-                    "config must be a JSON object".to_string(),
-                ));
-            }
-            candidate.config = config;
         }
         if let Some(enabled) = patch.enabled {
             candidate.enabled = enabled;
@@ -453,41 +903,134 @@ impl SyncManager {
         if let Some(flag) = patch.delete_local_missing_remote {
             candidate.delete_local_missing_remote = flag;
         }
+        if let Some(limit) = patch.daily_upload_limit_bytes {
+            candidate.daily_upload_limit_bytes = limit;
+        }
         if let Some(exclude) = patch.exclude {
             candidate.exclude = exclude;
         }
-        let secret = match patch.secrets.as_ref() {
-            Some(value) if !value.is_null() => {
+
+        let mut account = previous_account.clone().ok_or_else(|| {
+            DaemonError::business("SYNC_CONFIG_ERROR", "sync account not found for target")
+        })?;
+        let mut secret = previous_secret.clone().unwrap_or_else(|| json!({}));
+        if let Some(account_id) = patch
+            .account_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+        {
+            let selected = self.account_clone(account_id).ok_or_else(|| {
+                DaemonError::InvalidParams(format!("sync account not found: {account_id}"))
+            })?;
+            secret = self.account_secret(&selected.id);
+            account = selected;
+            candidate.account_id = account.id.clone();
+            candidate.backend = account.backend.clone();
+            candidate.config = json!({});
+        }
+        let mut account_changed = false;
+        let mut secret_changed = false;
+        if let Some(backend) = patch.backend {
+            account.backend = backend;
+            account_changed = true;
+        }
+        if let Some(config) = patch.config {
+            if !config.is_object() {
+                return Err(DaemonError::InvalidParams(
+                    "config must be a JSON object".to_string(),
+                ));
+            }
+            account.config = config;
+            account_changed = true;
+        }
+        if let Some(value) = patch.secrets.as_ref() {
+            if !value.is_null() {
                 if !value.is_object() {
                     return Err(DaemonError::InvalidParams(
                         "secrets must be a JSON object".to_string(),
                     ));
                 }
-                value.clone()
+                secret = value.clone();
+                secret_changed = true;
             }
-            _ => previous_secret.clone().unwrap_or_else(|| json!({})),
-        };
-        validate_backend_config(&candidate, &secret)?;
+        }
+        candidate.backend = account.backend.clone();
+        candidate.config = json!({});
+        validate_account_config(&account, &secret)?;
+        validate_target_backend(&account, &candidate, &secret)?;
+
+        if account_changed || secret_changed {
+            if let Some(account_index) = self.accounts.iter().position(|item| item.id == account.id)
+            {
+                self.accounts[account_index] = account.clone();
+                if secret_changed {
+                    self.credentials.insert(account.id.clone(), secret.clone());
+                }
+            }
+        }
         self.targets[index] = candidate.clone();
-        if let Some(secrets) = patch.secrets {
-            if !secrets.is_null() {
-                self.credentials.insert(target_id.to_string(), secrets);
+        if account_changed {
+            if let Err(err) = self.save_accounts(paths) {
+                self.targets[index] = previous;
+                if let Some(old_account) = previous_account {
+                    if let Some(account_index) = self
+                        .accounts
+                        .iter()
+                        .position(|item| item.id == old_account.id)
+                    {
+                        self.accounts[account_index] = old_account;
+                    }
+                }
+                if let Some(old_secret) = previous_secret {
+                    self.credentials
+                        .insert(candidate.account_id.clone(), old_secret);
+                }
+                return Err(err);
             }
         }
         if let Err(err) = self.save_targets(paths) {
             self.targets[index] = previous;
-            if let Some(secret) = previous_secret {
-                self.credentials.insert(target_id.to_string(), secret);
+            if let Some(old_account) = previous_account {
+                let target_account_id = old_account.id.clone();
+                if let Some(account_index) = self
+                    .accounts
+                    .iter()
+                    .position(|item| item.id == target_account_id)
+                {
+                    self.accounts[account_index] = old_account;
+                }
+                if let Some(old_secret) = previous_secret {
+                    self.credentials.insert(target_account_id, old_secret);
+                }
+                if account_changed {
+                    let _ = self.save_accounts(paths);
+                }
             }
             return Err(err);
         }
-        if let Err(err) = self.save_credentials(paths) {
-            self.targets[index] = previous;
-            if let Some(secret) = previous_secret {
-                self.credentials.insert(target_id.to_string(), secret);
+        if secret_changed {
+            if let Err(err) = self.save_credentials(paths) {
+                self.targets[index] = previous;
+                if let Some(old_account) = previous_account {
+                    let target_account_id = old_account.id.clone();
+                    if let Some(account_index) = self
+                        .accounts
+                        .iter()
+                        .position(|item| item.id == target_account_id)
+                    {
+                        self.accounts[account_index] = old_account;
+                    }
+                    if let Some(old_secret) = previous_secret {
+                        self.credentials.insert(target_account_id, old_secret);
+                    }
+                    let _ = self.save_targets(paths);
+                    if account_changed {
+                        let _ = self.save_accounts(paths);
+                    }
+                }
+                return Err(err);
             }
-            let _ = self.save_targets(paths);
-            return Err(err);
         }
         self.statuses
             .entry(candidate.id.clone())
@@ -515,10 +1058,8 @@ impl SyncManager {
             handle.abort();
         }
         self.targets.remove(index);
-        self.credentials.remove(target_id);
         self.statuses.remove(target_id);
         self.save_targets(paths)?;
-        self.save_credentials(paths)?;
         if delete_state_db {
             let _ = try_remove_state_db(paths, &record.vault_id, target_id);
         }
@@ -588,19 +1129,31 @@ impl SyncManager {
         }
     }
 
-    /// Build a backend for a target using stored credentials.
+    /// Build a backend for a target through its shared account.
     pub fn backend_for(&self, target_id: &str) -> Result<Arc<dyn RemoteBackend>, DaemonError> {
         let record = self
             .targets
             .iter()
             .find(|record| record.id == target_id)
             .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync target not found"))?;
-        let secret = self
-            .credentials
-            .get(target_id)
-            .cloned()
-            .unwrap_or(Value::Null);
-        build_backend(record, &secret)
+        let account = self.account_clone(&record.account_id).ok_or_else(|| {
+            DaemonError::business("SYNC_CONFIG_ERROR", "sync account not found for target")
+        })?;
+        let secret = self.account_secret(&account.id);
+        build_backend(&account, &record.root, &record.id, &record.name, &secret)
+            .map_err(|message| DaemonError::business("SYNC_CONFIG_ERROR", message))
+    }
+
+    /// Build a backend directly from a shared account (connection test).
+    pub fn account_backend_for(
+        &self,
+        account_id: &str,
+    ) -> Result<Arc<dyn RemoteBackend>, DaemonError> {
+        let account = self
+            .account_clone(account_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "sync account not found"))?;
+        let secret = self.account_secret(account_id);
+        build_backend(&account, "/", &account.id, &account.name, &secret)
             .map_err(|message| DaemonError::business("SYNC_CONFIG_ERROR", message))
     }
 
@@ -651,14 +1204,17 @@ fn config_host_port(config: &Value, default_port: u16) -> Result<(String, u16), 
     Ok((host, port))
 }
 
-/// Build a backend from a record and secrets (also used for validation).
+/// Build a backend from a shared account plus target-specific root/id/name.
 fn build_backend(
-    record: &SyncTargetRecord,
+    account: &SyncAccountRecord,
+    root: &str,
+    target_id: &str,
+    target_name: &str,
     secret: &Value,
 ) -> Result<Arc<dyn RemoteBackend>, String> {
-    match record.backend.as_str() {
+    match account.backend.as_str() {
         "webdav" => {
-            let url = record
+            let url = account
                 .config
                 .get("url")
                 .and_then(Value::as_str)
@@ -666,12 +1222,12 @@ fn build_backend(
                 .filter(|url| !url.is_empty())
                 .ok_or_else(|| "config.url is required".to_string())?
                 .to_string();
-            let allow_insecure_http = record
+            let allow_insecure_http = account
                 .config
                 .get("allow_insecure_http")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let username = record
+            let username = account
                 .config
                 .get("username")
                 .and_then(Value::as_str)
@@ -682,11 +1238,11 @@ fn build_backend(
                 None => return Err("secret password is required for WebDAV".to_string()),
             };
             let backend = WebDavBackend::new(
-                record.id.clone(),
-                record.name.clone(),
+                target_id.to_string(),
+                target_name.to_string(),
                 WebDavConfig {
                     base_url: url,
-                    root: record.root.clone(),
+                    root: root.to_string(),
                     username,
                     password,
                     allow_insecure_http,
@@ -696,8 +1252,8 @@ fn build_backend(
             Ok(Arc::new(backend))
         }
         "ftp" => {
-            let (host, port) = config_host_port(&record.config, 21)?;
-            let username = record
+            let (host, port) = config_host_port(&account.config, 21)?;
+            let username = account
                 .config
                 .get("username")
                 .and_then(Value::as_str)
@@ -711,22 +1267,22 @@ fn build_backend(
                 .unwrap_or("")
                 .to_string();
             let backend = FtpBackend::new(
-                record.id.clone(),
-                record.name.clone(),
+                target_id.to_string(),
+                target_name.to_string(),
                 FtpConfig {
                     host,
                     port,
                     username,
                     password,
-                    root: record.root.clone(),
+                    root: root.to_string(),
                 },
             )
             .map_err(|err| err.to_string())?;
             Ok(Arc::new(backend))
         }
         "sftp" => {
-            let (host, port) = config_host_port(&record.config, 22)?;
-            let username = record
+            let (host, port) = config_host_port(&account.config, 22)?;
+            let username = account
                 .config
                 .get("username")
                 .and_then(Value::as_str)
@@ -741,14 +1297,14 @@ fn build_backend(
                 .ok_or_else(|| "secret password is required for SFTP".to_string())?
                 .to_string();
             let backend = SftpBackend::new(
-                record.id.clone(),
-                record.name.clone(),
+                target_id.to_string(),
+                target_name.to_string(),
                 SftpConfig {
                     host,
                     port,
                     username,
                     password,
-                    root: record.root.clone(),
+                    root: root.to_string(),
                 },
             )
             .map_err(|err| err.to_string())?;
@@ -760,13 +1316,30 @@ fn build_backend(
     }
 }
 
-fn validate_backend_config(record: &SyncTargetRecord, secret: &Value) -> Result<(), DaemonError> {
+fn validate_account_config(account: &SyncAccountRecord, secret: &Value) -> Result<(), DaemonError> {
     if !secret.is_object() {
         return Err(DaemonError::InvalidParams(
             "secrets must be a JSON object".to_string(),
         ));
     }
-    build_backend(record, secret)
+    if !account.config.is_object() {
+        return Err(DaemonError::InvalidParams(
+            "config must be a JSON object".to_string(),
+        ));
+    }
+    build_backend(account, "/", &account.id, &account.name, secret)
+        .map(|_| ())
+        .map_err(|message| {
+            DaemonError::InvalidParams(format!("invalid sync account configuration: {message}"))
+        })
+}
+
+fn validate_target_backend(
+    account: &SyncAccountRecord,
+    record: &SyncTargetRecord,
+    secret: &Value,
+) -> Result<(), DaemonError> {
+    build_backend(account, &record.root, &record.id, &record.name, secret)
         .map(|_| ())
         .map_err(|message| {
             DaemonError::InvalidParams(format!("invalid sync target configuration: {message}"))
@@ -917,6 +1490,9 @@ fn summary_to_info(summary: filebox_sync::SyncSummary) -> SyncSummaryInfo {
         deleted: summary.deleted,
         conflicts: summary.conflicts,
         errors: summary.errors,
+        deferred: summary.deferred,
+        uploaded_bytes: summary.uploaded_bytes,
+        quota_used_bytes: summary.quota_used_bytes,
         scanned_local: summary.scanned_local,
         scanned_remote: summary.scanned_remote,
         started_at: summary.started_at,
@@ -950,26 +1526,31 @@ fn mark_failed(
     );
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct RunOutcome {
+    errors: u64,
+    deferred: u64,
+}
+
 async fn run_target_once(
     state: Arc<AppState>,
     target_id: &str,
     status: Arc<Mutex<SyncStatusInfo>>,
-) -> Result<(), String> {
+) -> Result<RunOutcome, String> {
     let events = state.events().clone();
-    let record = {
+    let (record, account, secret) = {
         let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
-        match manager.target_clone(target_id) {
-            Some(record) => record,
-            None => return Ok(()),
-        }
-    };
-    let secret = {
-        let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
-        manager
-            .credentials
-            .get(target_id)
-            .cloned()
-            .unwrap_or(Value::Null)
+        let Some(record) = manager.target_clone(target_id) else {
+            return Ok(RunOutcome::default());
+        };
+        let Some(account) = manager.account_clone(&record.account_id) else {
+            let message = "sync account not found for target".to_string();
+            drop(manager);
+            mark_failed(&status, &events, target_id, &message);
+            return Err(message);
+        };
+        let secret = manager.account_secret(&account.id);
+        (record, account, secret)
     };
     let storage_path = {
         let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
@@ -982,7 +1563,7 @@ async fn run_target_once(
             }
         }
     };
-    let backend = match build_backend(&record, &secret) {
+    let backend = match build_backend(&account, &record.root, &record.id, &record.name, &secret) {
         Ok(backend) => backend,
         Err(message) => {
             mark_failed(&status, &events, target_id, &message);
@@ -1008,8 +1589,9 @@ async fn run_target_once(
         direction: record.direction(),
         delete_remote_missing_local: record.delete_remote_missing_local,
         delete_local_missing_remote: record.delete_local_missing_remote,
-        retries: 3,
-        retry_base_delay: Duration::from_millis(200),
+        retries: 5,
+        retry_base_delay: Duration::from_millis(500),
+        daily_upload_limit_bytes: record.daily_upload_limit_bytes,
     };
     let engine = SyncEngine::new(config, backend, store);
     let observer = DaemonObserver {
@@ -1019,14 +1601,27 @@ async fn run_target_once(
     };
     match engine.run_once(Some(&observer)).await {
         Ok(summary) => {
+            let errors = summary.errors;
+            let deferred = summary.deferred;
+            let error = if errors > 0 {
+                Some(format!(
+                    "{errors} sync operation(s) failed; retrying automatically"
+                ))
+            } else {
+                None
+            };
             let info = summary_to_info(summary);
             {
                 let mut guard = status.lock().unwrap_or_else(|e| e.into_inner());
-                guard.state = SyncRunState::Idle;
+                guard.state = if errors > 0 {
+                    SyncRunState::Error
+                } else {
+                    SyncRunState::Idle
+                };
                 guard.running = false;
                 guard.phase = Some("completed".to_string());
                 guard.progress = None;
-                guard.error = None;
+                guard.error = error.clone();
                 guard.last_sync_at = Some(info.finished_at.clone());
                 guard.result = Some(info.clone());
             }
@@ -1037,10 +1632,10 @@ async fn run_target_once(
                     phase: "completed".to_string(),
                     progress: None,
                     result: Some(serde_json::to_value(&info).unwrap_or(Value::Null)),
-                    error: None,
+                    error: error.clone(),
                 },
             );
-            Ok(())
+            Ok(RunOutcome { errors, deferred })
         }
         Err(err) => {
             let message = err.to_string();
@@ -1049,6 +1644,24 @@ async fn run_target_once(
             Err(message)
         }
     }
+}
+
+/// Exponential backoff for retrying a failed round (15s .. 15min).
+fn worker_retry_delay(failures: u32) -> Duration {
+    let exponent = failures.saturating_sub(1).min(6);
+    let secs = 15u64.saturating_mul(1u64 << exponent).min(15 * 60);
+    Duration::from_secs(secs)
+}
+
+/// Delay until the next UTC day when the daily upload quota resets.
+fn quota_reset_delay() -> Duration {
+    let now = OffsetDateTime::now_utc();
+    let Some(next_day) = now.date().next_day() else {
+        return Duration::from_secs(3600);
+    };
+    let next_midnight = next_day.midnight().assume_utc();
+    let delta = next_midnight - now;
+    Duration::from_secs(delta.whole_seconds().max(1) as u64 + 5)
 }
 
 async fn worker_loop(
@@ -1061,6 +1674,8 @@ async fn worker_loop(
     let mut pending_run = false;
     let mut debounce: Option<Instant> = None;
     let mut next_interval: Option<Instant> = None;
+    let mut retry_at: Option<Instant> = None;
+    let mut failure_count: u32 = 0;
     let mut schedule_initialized = false;
     loop {
         tokio::select! {
@@ -1115,9 +1730,11 @@ async fn worker_loop(
             && auto_sync
             && interval_secs > 0
             && !paused;
-        if pending_run || debounce_due || interval_due {
+        let retry_due = retry_at.is_some_and(|at| now >= at) && enabled && auto_sync && !paused;
+        if pending_run || debounce_due || interval_due || retry_due {
             pending_run = false;
             debounce = None;
+            retry_at = None;
             if enabled && auto_sync && interval_secs > 0 {
                 next_interval = Some(now + Duration::from_secs(interval_secs));
                 status
@@ -1139,7 +1756,7 @@ async fn worker_loop(
                 guard.progress = None;
                 guard.error = None;
             }
-            let _ = run_target_once(state_arc.clone(), &target_id, status.clone()).await;
+            let outcome = run_target_once(state_arc.clone(), &target_id, status.clone()).await;
             {
                 let guard = status.lock().unwrap_or_else(|e| e.into_inner());
                 if guard.running {
@@ -1164,6 +1781,38 @@ async fn worker_loop(
                         status.lock().unwrap_or_else(|e| e.into_inner()).paused = false;
                     }
                     WorkerCommand::Stop => return,
+                }
+            }
+            let retry_delay = match outcome {
+                Ok(outcome) if outcome.errors > 0 => {
+                    failure_count = failure_count.saturating_add(1);
+                    Some(worker_retry_delay(failure_count))
+                }
+                Ok(outcome) if outcome.deferred > 0 => {
+                    failure_count = 0;
+                    Some(quota_reset_delay())
+                }
+                Ok(_) => {
+                    failure_count = 0;
+                    None
+                }
+                Err(_) => {
+                    failure_count = failure_count.saturating_add(1);
+                    Some(worker_retry_delay(failure_count))
+                }
+            };
+            if let Some(delay) = retry_delay {
+                if enabled && auto_sync && !paused {
+                    retry_at = Some(Instant::now() + delay);
+                    status
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .next_planned_at = Some(rfc3339_after(delay));
+                    tracing::info!(
+                        target_id = %target_id,
+                        delay_secs = delay.as_secs(),
+                        "sync round will retry"
+                    );
                 }
             }
         }
@@ -1251,6 +1900,15 @@ pub fn backend_for_target(
     manager.backend_for(target_id)
 }
 
+/// Build a backend for an account (used by `sync.account.test` handler).
+pub fn backend_for_account(
+    state: &Arc<AppState>,
+    account_id: &str,
+) -> Result<Arc<dyn RemoteBackend>, DaemonError> {
+    let manager = state.sync.lock().unwrap_or_else(|e| e.into_inner());
+    manager.account_backend_for(account_id)
+}
+
 /// Format a sync target test result from a ping future.
 pub async fn run_ping(backend: Arc<dyn RemoteBackend>) -> SyncTargetTestResult {
     let started = Instant::now();
@@ -1289,6 +1947,7 @@ mod tests {
                 &paths,
                 SyncTargetAddParams {
                     vault_id: "v1".into(),
+                    account_id: None,
                     name: "My NAS".into(),
                     backend: "webdav".into(),
                     root: "/filebox".into(),
@@ -1346,6 +2005,7 @@ mod tests {
         let mut manager = SyncManager::load(&paths).unwrap();
         let base = SyncTargetAddParams {
             vault_id: "v1".into(),
+            account_id: None,
             name: "NAS".into(),
             backend: "webdav".into(),
             root: String::new(),
@@ -1368,6 +2028,200 @@ mod tests {
         sftp.config = json!({"host": "sftp.example.com", "username": "u"});
         sftp.secrets = json!({"password": "pw"});
         assert!(manager.add_target(&paths, sftp).is_ok());
+    }
+
+    #[test]
+    fn worker_retry_delay_backs_off_and_caps() {
+        assert_eq!(worker_retry_delay(1), Duration::from_secs(15));
+        assert_eq!(worker_retry_delay(2), Duration::from_secs(30));
+        assert_eq!(worker_retry_delay(3), Duration::from_secs(60));
+        assert_eq!(worker_retry_delay(20), Duration::from_secs(15 * 60));
+    }
+
+    #[test]
+    fn shared_account_is_reused_by_multiple_targets() {
+        let (_tmp, paths) = fast_paths();
+        let mut manager = SyncManager::load(&paths).unwrap();
+        let account = manager
+            .add_account(
+                &paths,
+                SyncAccountAddParams {
+                    name: "Home NAS".into(),
+                    backend: "webdav".into(),
+                    config: json!({"url": "https://nas.example.com/dav", "username": "u"}),
+                    secrets: json!({"password": "secret"}),
+                },
+            )
+            .unwrap();
+        let options = SyncTargetOptions {
+            daily_upload_limit_bytes: 2 * 1024 * 1024 * 1024,
+            ..SyncTargetOptions::default()
+        };
+        for (vault, name) in [("v1", "A"), ("v2", "B")] {
+            let record = manager
+                .add_target(
+                    &paths,
+                    SyncTargetAddParams {
+                        vault_id: vault.into(),
+                        account_id: Some(account.id.clone()),
+                        name: name.into(),
+                        backend: String::new(),
+                        root: format!("/{name}"),
+                        config: Value::Null,
+                        secrets: Value::Null,
+                        options: options.clone(),
+                    },
+                )
+                .unwrap();
+            assert_eq!(record.account_id, account.id);
+            assert_eq!(record.daily_upload_limit_bytes, 2 * 1024 * 1024 * 1024);
+        }
+        let accounts = manager.list_accounts();
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].target_count, 2);
+        assert!(accounts[0].has_secret);
+        let targets = manager.list_targets(None);
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].account_name, "Home NAS");
+        assert_eq!(targets[0].config["url"], "https://nas.example.com/dav");
+        assert_eq!(targets[1].backend, "webdav");
+
+        let first_target = targets[0].id.clone();
+        let second_target = targets[1].id.clone();
+        manager.remove_target(&paths, &first_target, false).unwrap();
+        assert_eq!(manager.list_accounts()[0].target_count, 1);
+        assert_eq!(
+            manager
+                .remove_account(&paths, &account.id)
+                .unwrap_err()
+                .to_rpc_error()
+                .kind(),
+            Some("SYNC_ACCOUNT_IN_USE")
+        );
+        manager
+            .remove_target(&paths, &second_target, false)
+            .unwrap();
+        manager.remove_account(&paths, &account.id).unwrap();
+        assert!(manager.list_accounts().is_empty());
+        assert!(manager.targets.is_empty());
+    }
+
+    #[test]
+    fn updating_account_applies_to_all_targets_and_keeps_old_secret() {
+        let (_tmp, paths) = fast_paths();
+        let mut manager = SyncManager::load(&paths).unwrap();
+        let account = manager
+            .add_account(
+                &paths,
+                SyncAccountAddParams {
+                    name: "NAS".into(),
+                    backend: "webdav".into(),
+                    config: json!({"url": "https://nas.example.com/dav", "username": "u"}),
+                    secrets: json!({"password": "old"}),
+                },
+            )
+            .unwrap();
+        let record = manager
+            .add_target(
+                &paths,
+                SyncTargetAddParams {
+                    vault_id: "v1".into(),
+                    account_id: Some(account.id.clone()),
+                    name: "Target".into(),
+                    backend: String::new(),
+                    root: "/backup".into(),
+                    config: Value::Null,
+                    secrets: Value::Null,
+                    options: SyncTargetOptions::default(),
+                },
+            )
+            .unwrap();
+        manager
+            .update_account(
+                &paths,
+                &account.id,
+                SyncAccountPatch {
+                    name: Some("Renamed NAS".into()),
+                    config: Some(json!({"url": "https://new.example.com/dav", "username": "u2"})),
+                    ..SyncAccountPatch::default()
+                },
+            )
+            .unwrap();
+        let info = manager.list_targets(None);
+        assert_eq!(info[0].account_name, "Renamed NAS");
+        assert_eq!(info[0].config["url"], "https://new.example.com/dav");
+        assert_eq!(info[0].config["username"], "u2");
+        assert!(manager.backend_for(&record.id).is_ok());
+        assert_eq!(manager.credentials[&account.id]["password"], "old");
+        assert!(!manager.credentials.contains_key(&record.id));
+    }
+
+    #[test]
+    fn legacy_inline_targets_migrate_to_shared_accounts_on_load() {
+        let (_tmp, paths) = fast_paths();
+        let legacy_secret = json!({"password": "secret"});
+        let mut targets = Vec::new();
+        for (id, vault_id) in [("legacy-1", "v1"), ("legacy-2", "v2")] {
+            targets.push(SyncTargetRecord {
+                id: id.into(),
+                vault_id: vault_id.into(),
+                name: format!("Target {id}"),
+                account_id: String::new(),
+                backend: "webdav".into(),
+                root: "/backup".into(),
+                enabled: true,
+                auto_sync: true,
+                interval_secs: 300,
+                conflict_policy: "keep_both".into(),
+                direction: "bidirectional".into(),
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: false,
+                daily_upload_limit_bytes: 0,
+                exclude: vec![],
+                config: json!({"url": "https://nas.example.com/dav", "username": "u"}),
+            });
+        }
+        SyncTargetsFile {
+            version: 1,
+            targets,
+        }
+        .save(&paths)
+        .unwrap();
+        let mut legacy_credentials = HashMap::new();
+        legacy_credentials.insert("legacy-1".to_string(), legacy_secret.clone());
+        legacy_credentials.insert("legacy-2".to_string(), legacy_secret);
+        CredentialsFile {
+            version: 1,
+            credentials: legacy_credentials,
+        }
+        .save(&paths)
+        .unwrap();
+
+        let mut manager = SyncManager::load(&paths).unwrap();
+        assert_eq!(manager.accounts.len(), 1);
+        assert_eq!(manager.list_accounts()[0].target_count, 2);
+        assert!(manager
+            .targets
+            .iter()
+            .all(|target| target.account_id == manager.accounts[0].id));
+        assert!(manager
+            .targets
+            .iter()
+            .all(|target| target.config == json!({})));
+        assert!(!manager.credentials.contains_key("legacy-1"));
+        assert!(!manager.credentials.contains_key("legacy-2"));
+        assert_eq!(
+            manager.credentials[&manager.accounts[0].id]["password"],
+            "secret"
+        );
+        let info = manager.list_targets(None);
+        assert_eq!(info.len(), 2);
+        assert_eq!(info[0].config["username"], "u");
+        assert_eq!(info[0].account_name, "Target legacy-1");
+        // Migration persists; reloading is stable and does not duplicate accounts.
+        let reloaded = SyncManager::load(&paths).unwrap();
+        assert_eq!(reloaded.accounts.len(), 1);
+        assert_eq!(reloaded.targets.len(), 2);
     }
 
     #[test]
