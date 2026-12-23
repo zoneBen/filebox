@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
@@ -49,12 +50,16 @@ struct DavState {
 
 struct MockDav {
     state: Mutex<DavState>,
+    reject_move: AtomicBool,
+    reject_delete: AtomicBool,
 }
 
 impl MockDav {
     fn new() -> Self {
         Self {
             state: Mutex::new(DavState::default()),
+            reject_move: AtomicBool::new(false),
+            reject_delete: AtomicBool::new(false),
         }
     }
 }
@@ -93,6 +98,12 @@ async fn dav_handler(
 ) -> Response {
     if !dav_auth_ok(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
+    }
+    if method.as_str() == "MOVE" && mock.reject_move.load(Ordering::SeqCst) {
+        return StatusCode::BAD_GATEWAY.into_response();
+    }
+    if method == Method::DELETE && mock.reject_delete.load(Ordering::SeqCst) {
+        return StatusCode::BAD_GATEWAY.into_response();
     }
     let decoded = decode_path(uri.path());
     let Some(rest) = decoded.strip_prefix("/dav") else {
@@ -311,7 +322,7 @@ async fn webdav_backend_crud_roundtrip_and_auth() {
     assert_eq!(entry.path, "dir/a b.txt");
     assert_eq!(entry.size, 12);
     assert!(entry.etag.is_some());
-    // Temp part must have been moved to the final name.
+    // Upload targets the final name directly and leaves no temp part behind.
     {
         let state = mock.state.lock().unwrap();
         assert!(!state.files.keys().any(|k| k.ends_with(".filebox-part")));
@@ -341,6 +352,40 @@ async fn webdav_backend_crud_roundtrip_and_auth() {
     bad_config.password = Some("wrong".into());
     let bad = WebDavBackend::new("t1", "NAS", bad_config).unwrap();
     assert!(matches!(bad.ping().await, Err(SyncError::Auth(_))));
+    let _ = shutdown.send(());
+    let _ = task.await;
+}
+
+#[tokio::test]
+async fn webdav_upload_succeeds_when_move_and_delete_are_broken() {
+    // Some WebDAV gateways (e.g. cloud-drive mounts) accept PUT but return
+    // 502 for MOVE/DELETE. Upload must still succeed and leave no temp files.
+    let mock = Arc::new(MockDav::new());
+    mock.reject_move.store(true, Ordering::SeqCst);
+    mock.reject_delete.store(true, Ordering::SeqCst);
+    let (addr, shutdown, task) = serve(dav_router(mock.clone())).await;
+    let config = WebDavConfig {
+        base_url: format!("http://{addr}/dav"),
+        root: "/filebox/backup".into(),
+        username: Some("user".into()),
+        password: Some("pass".into()),
+        allow_insecure_http: false,
+    };
+    let backend = WebDavBackend::new("t1", "NAS", config).unwrap();
+    backend.mkdir("").await.unwrap();
+    backend.mkdir("dir").await.unwrap();
+
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("photo.bin");
+    std::fs::write(&src, b"ciphertext-bytes").unwrap();
+    let entry = backend.upload("dir/photo.bin", &src, 16).await.unwrap();
+    assert_eq!(entry.path, "dir/photo.bin");
+    assert_eq!(entry.size, 16);
+    {
+        let state = mock.state.lock().unwrap();
+        assert!(state.files.contains_key("filebox/backup/dir/photo.bin"));
+        assert!(!state.files.keys().any(|k| k.ends_with(".filebox-part")));
+    }
     let _ = shutdown.send(());
     let _ = task.await;
 }

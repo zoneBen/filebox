@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use filebox_sync::{
     EngineConfig, EngineEvent, ExcludeRules, MemoryBackend, SyncEngine, SyncObserver, SyncStore,
@@ -349,6 +349,31 @@ async fn corrupted_remote_partial_files_are_ignored_and_db_persists() {
         h.store.get_meta("vault_id").unwrap().as_deref(),
         Some("vault-1")
     );
+}
+
+#[tokio::test]
+async fn stale_remote_temp_files_are_cleaned_but_recent_ones_are_kept() {
+    let h = Harness::new();
+    h.write("a.txt", b"abc");
+    h.engine().run_once(None).await.unwrap();
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    let old_ms = now_ms - 48 * 60 * 60 * 1000;
+    h.backend
+        .put_file_with_mtime(".fb-old.filebox-part", b"stale", old_ms);
+    h.backend
+        .put_file_with_mtime(".fb-old-tmp.filebox-tmp", b"stale", old_ms);
+    h.backend.put_file(".fb-fresh.filebox-part", b"fresh");
+
+    let summary = h.engine().run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.scanned_remote, 1);
+    assert!(!h.backend.contains(".fb-old.filebox-part"));
+    assert!(!h.backend.contains(".fb-old-tmp.filebox-tmp"));
+    assert!(h.backend.contains(".fb-fresh.filebox-part"));
+    assert_eq!(h.backend.get_file("a.txt").unwrap(), b"abc");
 }
 
 #[tokio::test]

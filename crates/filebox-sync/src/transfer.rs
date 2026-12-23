@@ -53,6 +53,13 @@ pub fn remote_temp_path(rel_path: &str) -> String {
     }
 }
 
+/// Whether a remote relative path is a transfer temp artifact left behind by
+/// an interrupted upload or an older temp-file upload strategy.
+pub fn is_temp_artifact_path(rel_path: &str) -> bool {
+    let path = rel_path.trim_matches('/');
+    path.ends_with(".filebox-part") || path.ends_with(".filebox-tmp")
+}
+
 /// Atomically replace `target` with `temp` (same directory expected).
 pub fn atomic_replace(temp: &Path, target: &Path) -> SyncResult<()> {
     if let Some(parent) = target.parent() {

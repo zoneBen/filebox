@@ -15,7 +15,12 @@ use crate::error::{SyncError, SyncResult};
 use crate::exclude::ExcludeRules;
 use crate::scanner_local::{hash_file, scan_local, LocalEntry};
 use crate::state::{BaseEntry, SyncStore};
-use crate::transfer::{atomic_replace, now_rfc3339, retry_async, temp_file_path};
+use crate::transfer::{
+    atomic_replace, is_temp_artifact_path, now_rfc3339, retry_async, temp_file_path,
+};
+
+/// Remote temp artifacts older than this are cleaned up on the next sync run.
+const STALE_REMOTE_TEMP_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
 
 /// Configuration for one engine run against a target.
 #[derive(Debug, Clone)]
@@ -269,6 +274,7 @@ impl SyncEngine {
             }
             Err(err) => return Err(err),
         };
+        self.cleanup_stale_remote_temps(&remote_entries).await;
         let mut remote_map: BTreeMap<String, RemoteEntry> = BTreeMap::new();
         for entry in remote_entries {
             if entry.path.is_empty() || !is_safe_rel(&entry.path) {
@@ -625,6 +631,37 @@ impl SyncEngine {
             }
         }
         Ok(())
+    }
+
+    /// Best-effort removal of stale remote transfer temp artifacts left by
+    /// interrupted uploads or older clients. Never fails the sync round.
+    async fn cleanup_stale_remote_temps(&self, entries: &[RemoteEntry]) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        for entry in entries {
+            if entry.kind != EntryKind::File || !is_temp_artifact_path(&entry.path) {
+                continue;
+            }
+            let Some(mtime_ms) = entry.mtime_ms else {
+                continue;
+            };
+            if now_ms.saturating_sub(mtime_ms) < STALE_REMOTE_TEMP_AGE_MS {
+                continue;
+            }
+            match self.backend.delete(&entry.path, false).await {
+                Ok(()) => tracing::info!(
+                    path = %entry.path,
+                    "removed stale remote sync temp file"
+                ),
+                Err(err) => tracing::warn!(
+                    path = %entry.path,
+                    error = %err,
+                    "failed to remove stale remote sync temp file"
+                ),
+            }
+        }
     }
 
     async fn download_to_local(

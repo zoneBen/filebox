@@ -15,7 +15,6 @@ use url::Url;
 
 use super::{Capabilities, EntryKind, RemoteBackend, RemoteEntry};
 use crate::error::{SyncError, SyncResult};
-use crate::transfer::remote_temp_path;
 
 /// WebDAV connection settings.
 #[derive(Debug, Clone)]
@@ -508,42 +507,12 @@ impl RemoteBackend for WebDavBackend {
         if rel.is_empty() {
             return Err(SyncError::InvalidPath("empty upload path".to_string()));
         }
-        let temp_rel = remote_temp_path(&rel);
-        let etag = match self.put_file(&temp_rel, src, size).await {
-            Ok(etag) => etag,
-            Err(err) => return Err(err),
-        };
-        if self.capabilities().move_supported {
-            let from = self.url_for(&temp_rel)?;
-            let to = self.url_for(&rel)?;
-            let response = self
-                .request(
-                    Method::from_bytes(b"MOVE").map_err(|e| SyncError::Protocol(e.to_string()))?,
-                    from,
-                )
-                .header("destination", to.as_str())
-                .header("overwrite", "T")
-                .send()
-                .await
-                .map_err(map_reqwest)?;
-            if !response.status().is_success() {
-                let err = check_status(response.status()).unwrap_err();
-                let _ = self.delete(&temp_rel, false).await;
-                return Err(err);
-            }
-            let moved_etag = response
-                .headers()
-                .get(ETAG)
-                .and_then(|value| value.to_str().ok())
-                .map(str::to_string)
-                .or(etag);
-            if let Some(entry) = self.stat(&rel).await? {
-                return Ok(entry);
-            }
-            return Ok(Self::fallback_entry(&rel, size, moved_etag));
-        }
-        // Direct upload fallback with size verification.
-        let direct_etag = self.put_file(&rel, src, size).await?;
+        // Upload directly to the final name with size verification. The
+        // earlier temp-file + MOVE strategy depended on server MOVE/DELETE
+        // support; servers with flaky or unimplemented MOVE (e.g. some
+        // OpenList/Alist cloud mounts return 502) left one `.filebox-part`
+        // per retry behind. Direct PUT is universally supported by WebDAV.
+        let etag = self.put_file(&rel, src, size).await?;
         match self.stat(&rel).await {
             Ok(Some(entry)) if entry.size == size => Ok(entry),
             Ok(_) => {
@@ -556,7 +525,7 @@ impl RemoteBackend for WebDavBackend {
                 let _ = self.delete(&rel, false).await;
                 Err(err)
             }
-            Err(_) => Ok(Self::fallback_entry(&rel, size, direct_etag)),
+            Err(_) => Ok(Self::fallback_entry(&rel, size, etag)),
         }
     }
 

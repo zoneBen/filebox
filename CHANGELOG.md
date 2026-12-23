@@ -24,6 +24,8 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 
 ### Fixed
 
+- WebDAV uploads now `PUT` directly to the final remote path with size verification instead of uploading to a temporary `.fb-*.filebox-part` file and renaming via `MOVE`. Servers with broken/unimplemented `MOVE` or `DELETE` (e.g. some cloud-drive WebDAV gateways returning 502) no longer accumulate one stray temp file per retry; sync uploads succeed on them.
+- Remote sync temp artifacts (`.filebox-part` / `.filebox-tmp`) older than 24 hours are now cleaned up best-effort on the next sync round (per-item delete failures are logged and retried next round).
 - "Open location" for mounted Windows drive letters (`Z:`) now normalizes to `Z:\` before validating/opening in Explorer; open-location failures show a localized error and browser mode copies the host path.
 - Preserved timestamps and Linux atime fixes from earlier patches.
 
@@ -43,5 +45,5 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 ### Known Limitations
 
 - System keyring integration for sync credentials not yet implemented (uses 0600 fallback credentials file).
-- Remote stale `.filebox-part` cleanup (>24h) is not automated yet.
+- Remote stale `.filebox-part` cleanup is best-effort (attempted on each sync round for files older than 24h); servers that reject `DELETE` will keep the files until removed manually.
 - Desktop GUI manual walkthrough and physical/VM Linux/Windows installer smoke tests require release-environment verification (see `docs/14-release-checklist.md`).

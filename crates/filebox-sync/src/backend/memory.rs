@@ -90,6 +90,11 @@ impl MemoryBackend {
 
     /// Test helper: insert/replace a file directly on the remote.
     pub fn put_file(&self, path: &str, bytes: &[u8]) {
+        self.put_file_with_mtime(path, bytes, now_ms());
+    }
+
+    /// Test helper: insert/replace a file with an explicit mtime (ms epoch).
+    pub fn put_file_with_mtime(&self, path: &str, bytes: &[u8], mtime_ms: i64) {
         let path = path.trim_matches('/').to_string();
         let mut tree = self.lock();
         for parent in parents(&path) {
@@ -99,7 +104,7 @@ impl MemoryBackend {
             path,
             MemNode::File {
                 bytes: bytes.to_vec(),
-                mtime_ms: now_ms(),
+                mtime_ms,
             },
         );
     }
