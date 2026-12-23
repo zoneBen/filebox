@@ -328,6 +328,14 @@ pub(crate) async fn vault_remove(
     .await
 }
 
+pub(crate) async fn vault_usage(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Response, WebError> {
+    call_authed(&state, &headers, VAULT_USAGE, json!({ "vault_id": id })).await
+}
+
 pub(crate) async fn vault_status(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,
@@ -384,7 +392,7 @@ fn default_export_path(data_dir: &Path, vault_id: &str) -> String {
     };
     data_dir
         .join("exports")
-        .join(format!("recovery-{safe}.fbkey"))
+        .join(format!("{safe}.fbkey"))
         .to_string_lossy()
         .into_owned()
 }
@@ -591,9 +599,9 @@ mod tests {
     fn default_export_path_is_sanitized() {
         let path = default_export_path(Path::new("/tmp/filebox/data"), "../weird id");
         assert!(path.contains("exports"));
-        assert!(path.ends_with("recovery-___weird_id.fbkey"));
+        assert!(path.ends_with("___weird_id.fbkey"));
         let empty = default_export_path(Path::new("/tmp/data"), "");
-        assert!(empty.ends_with("recovery-vault.fbkey"));
+        assert!(empty.ends_with("vault.fbkey"));
     }
 
     #[test]

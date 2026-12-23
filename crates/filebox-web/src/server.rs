@@ -211,6 +211,7 @@ fn build_router(state: Arc<WebState>) -> Router {
             get(api::vault_status).delete(api::vault_remove),
         )
         .route("/api/vaults/{id}/unlock", post(api::vault_unlock))
+        .route("/api/vaults/{id}/usage", get(api::vault_usage))
         .route("/api/vaults/{id}/lock", post(api::vault_lock))
         .route("/api/vaults/{id}/key/export", post(api::key_export))
         .route(

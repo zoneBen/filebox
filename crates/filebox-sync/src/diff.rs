@@ -3,6 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+
 use crate::backend::{EntryKind, RemoteEntry};
 use crate::conflict::conflict_path;
 use crate::scanner_local::LocalEntry;
@@ -227,6 +229,29 @@ fn remote_changed_under(
     false
 }
 
+/// Direction of a sync round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncDirection {
+    /// Existing three-way merge with conflict copies.
+    #[default]
+    Bidirectional,
+    /// Local is the source of truth (local -> cloud).
+    UploadOnly,
+    /// Remote is the source of truth (cloud -> local).
+    DownloadOnly,
+}
+
+/// Options controlling deletion propagation for one-way sync.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct PlanOptions {
+    pub direction: SyncDirection,
+    /// Upload/directed mode: delete remote entries absent locally.
+    pub delete_remote_missing_local: bool,
+    /// Download mode: delete local entries absent remotely.
+    pub delete_local_missing_remote: bool,
+}
+
 /// Build an ordered sync plan from current local/remote scans and the baseline.
 pub fn plan_sync(
     local: &BTreeMap<String, LocalEntry>,
@@ -235,6 +260,31 @@ pub fn plan_sync(
     conflict_label: &str,
     timestamp: &str,
 ) -> SyncPlan {
+    plan_sync_with_options(
+        local,
+        remote,
+        base,
+        conflict_label,
+        timestamp,
+        &PlanOptions::default(),
+    )
+}
+
+/// Build an ordered sync plan using explicit direction/deletion options.
+pub fn plan_sync_with_options(
+    local: &BTreeMap<String, LocalEntry>,
+    remote: &BTreeMap<String, RemoteEntry>,
+    base: &BTreeMap<String, BaseEntry>,
+    conflict_label: &str,
+    timestamp: &str,
+    options: &PlanOptions,
+) -> SyncPlan {
+    if options.direction == SyncDirection::UploadOnly {
+        return plan_upload(local, remote, base, options.delete_remote_missing_local);
+    }
+    if options.direction == SyncDirection::DownloadOnly {
+        return plan_download(local, remote, base, options.delete_local_missing_remote);
+    }
     let synced_at = now_unix();
     let mut plan = SyncPlan::default();
     let mut taken: BTreeSet<String> = BTreeSet::new();
@@ -460,6 +510,238 @@ pub fn plan_sync(
     plan.base_stale.sort();
     plan.base_stale.dedup();
     plan
+}
+
+fn order_plan(mut plan: SyncPlan) -> SyncPlan {
+    let mut mkdirs_local = Vec::new();
+    let mut mkdirs_remote = Vec::new();
+    let mut transfers = Vec::new();
+    let mut deletes = Vec::new();
+    let mut type_ops = Vec::new();
+    for op in plan.ops {
+        match op {
+            SyncOp::MkDirLocal { .. } => mkdirs_local.push(op),
+            SyncOp::MkDirRemote { .. } => mkdirs_remote.push(op),
+            SyncOp::DeleteLocalFile { .. }
+            | SyncOp::DeleteRemoteFile { .. }
+            | SyncOp::DeleteLocalDir { .. }
+            | SyncOp::DeleteRemoteDir { .. } => deletes.push(op),
+            SyncOp::TypeConflict { .. } => type_ops.push(op),
+            _ => transfers.push(op),
+        }
+    }
+    mkdirs_local.sort_by(|a, b| {
+        depth(a.path())
+            .cmp(&depth(b.path()))
+            .then(a.path().cmp(b.path()))
+    });
+    mkdirs_remote.sort_by(|a, b| {
+        depth(a.path())
+            .cmp(&depth(b.path()))
+            .then(a.path().cmp(b.path()))
+    });
+    transfers.sort_by(|a, b| a.path().cmp(b.path()));
+    deletes.sort_by(|a, b| {
+        depth(b.path())
+            .cmp(&depth(a.path()))
+            .then(b.path().cmp(a.path()))
+    });
+    type_ops.sort_by(|a, b| a.path().cmp(b.path()));
+    plan.ops = mkdirs_local
+        .into_iter()
+        .chain(mkdirs_remote)
+        .chain(transfers)
+        .chain(deletes)
+        .chain(type_ops)
+        .collect();
+    plan.base_refresh
+        .sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    plan.base_stale.sort();
+    plan.base_stale.dedup();
+    plan
+}
+
+fn plan_upload(
+    local: &BTreeMap<String, LocalEntry>,
+    remote: &BTreeMap<String, RemoteEntry>,
+    base: &BTreeMap<String, BaseEntry>,
+    delete_remote_missing_local: bool,
+) -> SyncPlan {
+    let synced_at = now_unix();
+    let mut plan = SyncPlan::default();
+    let all_paths: BTreeSet<String> = local
+        .keys()
+        .chain(remote.keys())
+        .chain(base.keys())
+        .cloned()
+        .collect();
+    let mut type_conflicts = BTreeSet::new();
+    for path in &all_paths {
+        if let (Some(l), Some(r)) = (local.get(path), remote.get(path)) {
+            if l.kind != r.kind {
+                type_conflicts.insert(path.clone());
+                plan.ops.push(SyncOp::TypeConflict { path: path.clone() });
+            }
+        }
+    }
+    for path in &all_paths {
+        if type_conflicts.contains(path) {
+            continue;
+        }
+        let local_file = local.get(path).filter(|e| e.kind == EntryKind::File);
+        let remote_file = remote.get(path).filter(|e| e.kind == EntryKind::File);
+        match (local_file, remote_file) {
+            (Some(l), Some(r)) => {
+                if content_equal(l, r) {
+                    plan.base_refresh.push(pair_base(l, r, synced_at));
+                } else {
+                    plan.ops.push(SyncOp::Upload { path: path.clone() });
+                }
+            }
+            (Some(_), None) => plan.ops.push(SyncOp::Upload { path: path.clone() }),
+            (None, Some(_)) => {
+                if delete_remote_missing_local {
+                    plan.ops
+                        .push(SyncOp::DeleteRemoteFile { path: path.clone() });
+                }
+            }
+            (None, None) => {
+                let l_dir = local
+                    .get(path)
+                    .map(|e| e.kind == EntryKind::Dir)
+                    .unwrap_or(false);
+                let r_dir = remote
+                    .get(path)
+                    .map(|e| e.kind == EntryKind::Dir)
+                    .unwrap_or(false);
+                if base.contains_key(path) && !l_dir && !r_dir {
+                    plan.base_stale.push(path.clone());
+                }
+            }
+        }
+    }
+    for path in &all_paths {
+        if type_conflicts.contains(path) {
+            continue;
+        }
+        let l_dir = local
+            .get(path)
+            .map(|e| e.kind == EntryKind::Dir)
+            .unwrap_or(false);
+        let r_dir = remote
+            .get(path)
+            .map(|e| e.kind == EntryKind::Dir)
+            .unwrap_or(false);
+        let base_dir = base.get(path).map(|e| e.is_dir).unwrap_or(false);
+        match (l_dir, r_dir, base_dir) {
+            (true, true, _) => {
+                if !base_dir {
+                    plan.base_refresh.push(dir_base(path, synced_at));
+                }
+            }
+            (true, false, _) => plan.ops.push(SyncOp::MkDirRemote { path: path.clone() }),
+            (false, true, _) => {
+                if delete_remote_missing_local {
+                    plan.ops
+                        .push(SyncOp::DeleteRemoteDir { path: path.clone() });
+                }
+            }
+            (false, false, true) => plan.base_stale.push(path.clone()),
+            _ => {}
+        }
+    }
+    order_plan(plan)
+}
+
+fn plan_download(
+    local: &BTreeMap<String, LocalEntry>,
+    remote: &BTreeMap<String, RemoteEntry>,
+    base: &BTreeMap<String, BaseEntry>,
+    delete_local_missing_remote: bool,
+) -> SyncPlan {
+    let synced_at = now_unix();
+    let mut plan = SyncPlan::default();
+    let all_paths: BTreeSet<String> = local
+        .keys()
+        .chain(remote.keys())
+        .chain(base.keys())
+        .cloned()
+        .collect();
+    let mut type_conflicts = BTreeSet::new();
+    for path in &all_paths {
+        if let (Some(l), Some(r)) = (local.get(path), remote.get(path)) {
+            if l.kind != r.kind {
+                type_conflicts.insert(path.clone());
+                plan.ops.push(SyncOp::TypeConflict { path: path.clone() });
+            }
+        }
+    }
+    for path in &all_paths {
+        if type_conflicts.contains(path) {
+            continue;
+        }
+        let local_file = local.get(path).filter(|e| e.kind == EntryKind::File);
+        let remote_file = remote.get(path).filter(|e| e.kind == EntryKind::File);
+        match (local_file, remote_file) {
+            (Some(l), Some(r)) => {
+                if content_equal(l, r) {
+                    plan.base_refresh.push(pair_base(l, r, synced_at));
+                } else {
+                    plan.ops.push(SyncOp::Download { path: path.clone() });
+                }
+            }
+            (Some(_), None) => {
+                if delete_local_missing_remote {
+                    plan.ops
+                        .push(SyncOp::DeleteLocalFile { path: path.clone() });
+                }
+            }
+            (None, Some(_)) => plan.ops.push(SyncOp::Download { path: path.clone() }),
+            (None, None) => {
+                let l_dir = local
+                    .get(path)
+                    .map(|e| e.kind == EntryKind::Dir)
+                    .unwrap_or(false);
+                let r_dir = remote
+                    .get(path)
+                    .map(|e| e.kind == EntryKind::Dir)
+                    .unwrap_or(false);
+                if base.contains_key(path) && !l_dir && !r_dir {
+                    plan.base_stale.push(path.clone());
+                }
+            }
+        }
+    }
+    for path in &all_paths {
+        if type_conflicts.contains(path) {
+            continue;
+        }
+        let l_dir = local
+            .get(path)
+            .map(|e| e.kind == EntryKind::Dir)
+            .unwrap_or(false);
+        let r_dir = remote
+            .get(path)
+            .map(|e| e.kind == EntryKind::Dir)
+            .unwrap_or(false);
+        let base_dir = base.get(path).map(|e| e.is_dir).unwrap_or(false);
+        match (l_dir, r_dir, base_dir) {
+            (true, true, _) => {
+                if !base_dir {
+                    plan.base_refresh.push(dir_base(path, synced_at));
+                }
+            }
+            (true, false, _) => {
+                if delete_local_missing_remote {
+                    plan.ops.push(SyncOp::DeleteLocalDir { path: path.clone() });
+                }
+            }
+            (false, true, _) => plan.ops.push(SyncOp::MkDirLocal { path: path.clone() }),
+            (false, false, true) => plan.base_stale.push(path.clone()),
+            _ => {}
+        }
+    }
+    order_plan(plan)
 }
 
 #[cfg(test)]
@@ -717,5 +999,146 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn upload_direction_is_local_authoritative_and_keeps_remote_by_default() {
+        let (local, remote, base) = maps(
+            vec![
+                local_file("local.txt", "local-new"),
+                local_file("same.txt", "same"),
+            ],
+            vec![
+                remote_file("local.txt", "remote-old", "e1"),
+                remote_file("same.txt", "same", "e1"),
+                remote_file("remote-only.txt", "keep-me", "e2"),
+            ],
+            vec![
+                base_file("local.txt", "base", "e1"),
+                base_file("same.txt", "same", "e1"),
+            ],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::UploadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: true,
+            },
+        );
+        assert_eq!(
+            plan.ops,
+            vec![SyncOp::Upload {
+                path: "local.txt".into()
+            }]
+        );
+        assert!(plan
+            .base_refresh
+            .iter()
+            .any(|entry| entry.rel_path == "same.txt"));
+
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::UploadOnly,
+                delete_remote_missing_local: true,
+                delete_local_missing_remote: false,
+            },
+        );
+        assert_eq!(
+            plan.ops,
+            vec![
+                SyncOp::Upload {
+                    path: "local.txt".into()
+                },
+                SyncOp::DeleteRemoteFile {
+                    path: "remote-only.txt".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn download_direction_is_remote_authoritative_and_keeps_local_by_default() {
+        let (local, remote, base) = maps(
+            vec![
+                local_file("remote.txt", "local-old"),
+                local_file("local-only.txt", "keep-me"),
+            ],
+            vec![remote_file("remote.txt", "remote-new", "e2")],
+            vec![base_file("remote.txt", "base", "e1")],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::DownloadOnly,
+                delete_remote_missing_local: true,
+                delete_local_missing_remote: false,
+            },
+        );
+        assert_eq!(
+            plan.ops,
+            vec![SyncOp::Download {
+                path: "remote.txt".into()
+            }]
+        );
+
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::DownloadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: true,
+            },
+        );
+        assert_eq!(
+            plan.ops,
+            vec![
+                SyncOp::Download {
+                    path: "remote.txt".into()
+                },
+                SyncOp::DeleteLocalFile {
+                    path: "local-only.txt".into()
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn upload_direction_never_deletes_local_entries() {
+        let (local, remote, base) = maps(
+            vec![],
+            vec![remote_file("only-remote.txt", "remote", "e1")],
+            vec![base_file("only-remote.txt", "remote", "e1")],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::UploadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: true,
+            },
+        );
+        assert!(plan.ops.is_empty());
     }
 }

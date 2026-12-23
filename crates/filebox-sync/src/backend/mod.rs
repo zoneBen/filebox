@@ -1,7 +1,8 @@
 //! Remote backend abstraction and implementations.
 
+pub mod ftp;
 pub mod memory;
-pub mod openlist;
+pub mod sftp;
 pub mod webdav;
 
 use std::path::Path;
@@ -9,7 +10,7 @@ use std::path::Path;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use crate::error::SyncResult;
+use crate::error::{SyncError, SyncResult};
 
 /// Entry kind in the encrypted tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,4 +69,37 @@ pub trait RemoteBackend: Send + Sync {
     async fn r#move(&self, from: &str, to: &str, overwrite: bool) -> SyncResult<()>;
     /// Verify connectivity and credentials.
     async fn ping(&self) -> SyncResult<()>;
+}
+
+/// Validate a relative remote path and return it without leading/trailing `/`.
+pub(crate) fn normalize_rel(rel_path: &str) -> SyncResult<String> {
+    let trimmed = rel_path.trim_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    for segment in trimmed.split('/') {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.contains('\\')
+            || segment.contains('\0')
+        {
+            return Err(SyncError::InvalidPath(format!(
+                "invalid remote path: {rel_path}"
+            )));
+        }
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Join a configured remote root and a validated relative path using POSIX `/`.
+pub(crate) fn full_posix_path(root: &str, rel: &str) -> SyncResult<String> {
+    let root = normalize_rel(root)?;
+    let rel = normalize_rel(rel)?;
+    match (root.is_empty(), rel.is_empty()) {
+        (true, true) => Ok("/".to_string()),
+        (false, true) => Ok(format!("/{root}")),
+        (true, false) => Ok(format!("/{rel}")),
+        (false, false) => Ok(format!("/{root}/{rel}")),
+    }
 }

@@ -66,6 +66,7 @@ fn handle_method(
         VAULT_LOCK => handle_vault_lock(state, parse_params(params)?),
         VAULT_REMOVE => handle_vault_remove(state, parse_params(params)?),
         VAULT_STATUS => handle_vault_status(state, parse_params(params)?),
+        VAULT_USAGE => handle_vault_usage(state, parse_params(params)?),
         MOUNT_MOUNT => handle_mount(state, parse_params(params)?),
         MOUNT_UNMOUNT => handle_unmount(state, parse_params(params)?),
         MOUNT_LIST => handle_mount_list(state),
@@ -476,6 +477,52 @@ fn handle_vault_status(state: &Arc<AppState>, params: VaultIdParams) -> Result<V
         locked: !vaults.is_unlocked(&params.vault_id),
         mounts: mounts.list_for_vault(&params.vault_id),
         syncs: Vec::new(),
+    })
+}
+
+fn directory_usage(root: &std::path::Path) -> std::io::Result<(u64, u64)> {
+    let mut bytes = 0u64;
+    let mut files = 0u64;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let meta = entry.metadata()?;
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
+            } else if meta.is_file() {
+                bytes = bytes.saturating_add(meta.len());
+                files = files.saturating_add(1);
+            }
+        }
+    }
+    Ok((bytes, files))
+}
+
+fn handle_vault_usage(state: &Arc<AppState>, params: VaultIdParams) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let storage_path = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(record) = vaults.record(&params.vault_id) else {
+            return Err(DaemonError::business("NOT_FOUND", "vault not found"));
+        };
+        PathBuf::from(&record.storage_path)
+    };
+    if !storage_path.exists() {
+        return Err(DaemonError::business(
+            "NOT_FOUND",
+            "vault storage directory does not exist",
+        ));
+    }
+    let (total_bytes, file_count) = directory_usage(&storage_path)?;
+    to_json(&VaultUsageResult {
+        vault_id: params.vault_id,
+        storage_path: storage_path.to_string_lossy().into_owned(),
+        total_bytes,
+        file_count,
     })
 }
 

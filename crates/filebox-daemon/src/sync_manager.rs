@@ -14,8 +14,9 @@ use filebox_ipc::methods::{
 use filebox_mount::{PathChanged, VfsEventSink};
 use filebox_sync::transfer::unix_to_rfc3339;
 use filebox_sync::{
-    EngineConfig, EngineEvent, ExcludeRules, OpenListBackend, OpenListConfig, RemoteBackend,
-    SyncEngine, SyncError, SyncObserver, SyncStore, WebDavBackend, WebDavConfig,
+    EngineConfig, EngineEvent, ExcludeRules, FtpBackend, FtpConfig, RemoteBackend, SftpBackend,
+    SftpConfig, SyncDirection, SyncEngine, SyncError, SyncObserver, SyncStore, WebDavBackend,
+    WebDavConfig,
 };
 use rand::rngs::OsRng;
 use rand::RngCore;
@@ -40,6 +41,10 @@ fn default_interval() -> u64 {
 
 fn default_policy() -> String {
     "keep_both".to_string()
+}
+
+fn default_direction() -> String {
+    "bidirectional".to_string()
 }
 
 fn now_rfc3339() -> String {
@@ -77,10 +82,26 @@ pub struct SyncTargetRecord {
     pub interval_secs: u64,
     #[serde(default = "default_policy")]
     pub conflict_policy: String,
+    #[serde(default = "default_direction")]
+    pub direction: String,
+    #[serde(default)]
+    pub delete_remote_missing_local: bool,
+    #[serde(default)]
+    pub delete_local_missing_remote: bool,
     #[serde(default)]
     pub exclude: Vec<String>,
     #[serde(default)]
     pub config: Value,
+}
+
+impl SyncTargetRecord {
+    fn direction(&self) -> SyncDirection {
+        match self.direction.as_str() {
+            "upload" => SyncDirection::UploadOnly,
+            "download" => SyncDirection::DownloadOnly,
+            _ => SyncDirection::Bidirectional,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -269,6 +290,9 @@ impl SyncManager {
                 auto_sync: record.auto_sync,
                 interval_secs: record.interval_secs,
                 conflict_policy: record.conflict_policy.clone(),
+                direction: record.direction.clone(),
+                delete_remote_missing_local: record.delete_remote_missing_local,
+                delete_local_missing_remote: record.delete_local_missing_remote,
                 exclude: record.exclude.clone(),
                 config: record.config.clone(),
                 has_secret,
@@ -316,6 +340,13 @@ impl SyncManager {
             } else {
                 params.options.conflict_policy
             },
+            direction: if params.options.direction.trim().is_empty() {
+                "bidirectional".to_string()
+            } else {
+                params.options.direction
+            },
+            delete_remote_missing_local: params.options.delete_remote_missing_local,
+            delete_local_missing_remote: params.options.delete_local_missing_remote,
             exclude: params.options.exclude,
             config: if params.config.is_null() {
                 json!({})
@@ -328,6 +359,7 @@ impl SyncManager {
                 "conflict_policy must be keep_both in v1".to_string(),
             ));
         }
+        validate_direction(&record.direction)?;
         if !record.config.is_object() {
             return Err(DaemonError::InvalidParams(
                 "config must be a JSON object".to_string(),
@@ -410,6 +442,16 @@ impl SyncManager {
                 ));
             }
             candidate.conflict_policy = policy;
+        }
+        if let Some(direction) = patch.direction {
+            validate_direction(&direction)?;
+            candidate.direction = direction;
+        }
+        if let Some(flag) = patch.delete_remote_missing_local {
+            candidate.delete_remote_missing_local = flag;
+        }
+        if let Some(flag) = patch.delete_local_missing_remote {
+            candidate.delete_local_missing_remote = flag;
         }
         if let Some(exclude) = patch.exclude {
             candidate.exclude = exclude;
@@ -578,26 +620,57 @@ impl SyncManager {
     }
 }
 
+fn validate_direction(direction: &str) -> Result<(), DaemonError> {
+    match direction {
+        "bidirectional" | "upload" | "download" => Ok(()),
+        _ => Err(DaemonError::InvalidParams(
+            "direction must be bidirectional, upload or download".to_string(),
+        )),
+    }
+}
+
+fn config_host_port(config: &Value, default_port: u16) -> Result<(String, u16), String> {
+    let host = config
+        .get("host")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+        .ok_or_else(|| "config.host is required".to_string())?
+        .to_string();
+    let port = match config.get("port") {
+        Some(Value::Number(number)) => number
+            .as_u64()
+            .and_then(|value| u16::try_from(value).ok())
+            .ok_or_else(|| "config.port is out of range".to_string())?,
+        Some(Value::String(text)) if !text.trim().is_empty() => text
+            .trim()
+            .parse::<u16>()
+            .map_err(|_| "config.port is invalid".to_string())?,
+        _ => default_port,
+    };
+    Ok((host, port))
+}
+
 /// Build a backend from a record and secrets (also used for validation).
 fn build_backend(
     record: &SyncTargetRecord,
     secret: &Value,
 ) -> Result<Arc<dyn RemoteBackend>, String> {
-    let url = record
-        .config
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-        .ok_or_else(|| "config.url is required".to_string())?
-        .to_string();
-    let allow_insecure_http = record
-        .config
-        .get("allow_insecure_http")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     match record.backend.as_str() {
         "webdav" => {
+            let url = record
+                .config
+                .get("url")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .ok_or_else(|| "config.url is required".to_string())?
+                .to_string();
+            let allow_insecure_http = record
+                .config
+                .get("allow_insecure_http")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let username = record
                 .config
                 .get("username")
@@ -622,29 +695,67 @@ fn build_backend(
             .map_err(|err| err.to_string())?;
             Ok(Arc::new(backend))
         }
-        "openlist" => {
-            let token = secret
-                .get("token")
-                .or_else(|| secret.get("password"))
+        "ftp" => {
+            let (host, port) = config_host_port(&record.config, 21)?;
+            let username = record
+                .config
+                .get("username")
                 .and_then(Value::as_str)
-                .filter(|token| !token.is_empty())
-                .ok_or_else(|| "secret token is required for OpenList".to_string())?
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .unwrap_or("anonymous")
                 .to_string();
-            let backend = OpenListBackend::new(
+            let password = secret
+                .get("password")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            let backend = FtpBackend::new(
                 record.id.clone(),
                 record.name.clone(),
-                OpenListConfig {
-                    base_url: url,
-                    token,
+                FtpConfig {
+                    host,
+                    port,
+                    username,
+                    password,
                     root: record.root.clone(),
-                    allow_insecure_http,
+                },
+            )
+            .map_err(|err| err.to_string())?;
+            Ok(Arc::new(backend))
+        }
+        "sftp" => {
+            let (host, port) = config_host_port(&record.config, 22)?;
+            let username = record
+                .config
+                .get("username")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| "config.username is required for SFTP".to_string())?
+                .to_string();
+            let password = secret
+                .get("password")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| "secret password is required for SFTP".to_string())?
+                .to_string();
+            let backend = SftpBackend::new(
+                record.id.clone(),
+                record.name.clone(),
+                SftpConfig {
+                    host,
+                    port,
+                    username,
+                    password,
+                    root: record.root.clone(),
                 },
             )
             .map_err(|err| err.to_string())?;
             Ok(Arc::new(backend))
         }
         other => Err(format!(
-            "unsupported sync backend '{other}' (expected webdav or openlist)"
+            "unsupported sync backend '{other}' (expected webdav, ftp or sftp)"
         )),
     }
 }
@@ -894,6 +1005,9 @@ async fn run_target_once(
         target_name: record.name.clone(),
         remote_root: record.root.clone(),
         exclude: ExcludeRules::new(record.exclude.clone()),
+        direction: record.direction(),
+        delete_remote_missing_local: record.delete_remote_missing_local,
+        delete_local_missing_remote: record.delete_local_missing_remote,
         retries: 3,
         retry_base_delay: Duration::from_millis(200),
     };
@@ -1244,11 +1358,16 @@ mod tests {
         missing_secret.config = json!({"url": "https://remote.example.com/dav", "username": "u"});
         missing_secret.secrets = json!({});
         assert!(manager.add_target(&paths, missing_secret).is_err());
-        let mut openlist = base;
-        openlist.backend = "openlist".into();
-        openlist.config = json!({"url": "https://remote.example.com"});
-        openlist.secrets = json!({"token": "tok"});
-        assert!(manager.add_target(&paths, openlist).is_ok());
+        let mut ftp = base.clone();
+        ftp.backend = "ftp".into();
+        ftp.config = json!({"host": "ftp.example.com", "port": 21, "username": "u"});
+        ftp.secrets = json!({"password": "pw"});
+        assert!(manager.add_target(&paths, ftp).is_ok());
+        let mut sftp = base;
+        sftp.backend = "sftp".into();
+        sftp.config = json!({"host": "sftp.example.com", "username": "u"});
+        sftp.secrets = json!({"password": "pw"});
+        assert!(manager.add_target(&paths, sftp).is_ok());
     }
 
     #[test]

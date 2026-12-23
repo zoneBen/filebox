@@ -40,6 +40,12 @@ impl WebBackend for FakeBackend {
         let result = match request.method.as_str() {
             "system.ping" => Ok(json!({"version": "0.1.0", "pid": 42, "uptime_secs": 1})),
             "vault.list" => Ok(json!([])),
+            "vault.usage" => Ok(json!({
+                "vault_id": "v1",
+                "storage_path": "/tmp/work",
+                "total_bytes": 4096,
+                "file_count": 2
+            })),
             "vault.create" => Ok(json!({
                 "id": "v1",
                 "name": "Work",
@@ -272,6 +278,17 @@ async fn enforces_csrf_auth_and_cookie_session() {
         .unwrap();
     assert_eq!(call.params.unwrap()["name"], "Work");
 
+    let usage = client
+        .get(format!("{}/api/vaults/v1/usage", running.base()))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(usage.status(), 200);
+    let usage_body: Value = usage.json().await.unwrap();
+    assert_eq!(usage_body["data"]["total_bytes"], 4096);
+    assert_eq!(usage_body["data"]["file_count"], 2);
+
     // Backend business errors map to HTTP errors with kind.
     let export = client
         .post(format!("{}/api/vaults/v1/key/export", running.base()))
@@ -297,7 +314,7 @@ async fn enforces_csrf_auth_and_cookie_session() {
     let export_params = export_call.params.unwrap();
     assert_eq!(export_params["vault_id"], "v1");
     let out_path = export_params["out_path"].as_str().unwrap();
-    assert!(out_path.ends_with("recovery-v1.fbkey"));
+    assert!(out_path.ends_with("v1.fbkey"));
 
     // Logout invalidates the session cookie.
     let logout = client

@@ -88,6 +88,17 @@ async fn web_api_end_to_end_vault_create_export_and_upload_import() {
     let created_body: Value = created.json().await.unwrap();
     let vault_id = created_body["data"]["id"].as_str().unwrap().to_string();
 
+    let usage = client
+        .get(format!("{base}/api/vaults/{vault_id}/usage"))
+        .header("cookie", &cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(usage.status(), 200);
+    let usage_body: Value = usage.json().await.unwrap();
+    assert!(usage_body["data"]["total_bytes"].as_u64().unwrap() > 0);
+    assert!(usage_body["data"]["file_count"].as_u64().unwrap() >= 1);
+
     let exported = mutate(
         format!("/api/vaults/{vault_id}/key/export"),
         json!({

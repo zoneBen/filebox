@@ -17,6 +17,7 @@ pub const VAULT_UNLOCK: &str = "vault.unlock";
 pub const VAULT_LOCK: &str = "vault.lock";
 pub const VAULT_REMOVE: &str = "vault.remove";
 pub const VAULT_STATUS: &str = "vault.status";
+pub const VAULT_USAGE: &str = "vault.usage";
 
 pub const MOUNT_MOUNT: &str = "mount.mount";
 pub const MOUNT_UNMOUNT: &str = "mount.unmount";
@@ -180,6 +181,15 @@ pub struct VaultStatusResult {
     pub syncs: Vec<Value>,
 }
 
+/// `vault.usage` result: on-disk ciphertext storage footprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VaultUsageResult {
+    pub vault_id: String,
+    pub storage_path: String,
+    pub total_bytes: u64,
+    pub file_count: u64,
+}
+
 /// `mount.mount` params.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountParams {
@@ -268,7 +278,18 @@ pub struct SyncTargetOptions {
     pub auto_sync: bool,
     pub interval_secs: u64,
     pub conflict_policy: String,
+    /// `bidirectional`, `upload` or `download`.
+    #[serde(default = "default_sync_direction")]
+    pub direction: String,
+    #[serde(default)]
+    pub delete_remote_missing_local: bool,
+    #[serde(default)]
+    pub delete_local_missing_remote: bool,
     pub exclude: Vec<String>,
+}
+
+fn default_sync_direction() -> String {
+    "bidirectional".to_string()
 }
 
 impl Default for SyncTargetOptions {
@@ -278,6 +299,9 @@ impl Default for SyncTargetOptions {
             auto_sync: true,
             interval_secs: 300,
             conflict_policy: "keep_both".to_string(),
+            direction: "bidirectional".to_string(),
+            delete_remote_missing_local: false,
+            delete_local_missing_remote: false,
             exclude: Vec::new(),
         }
     }
@@ -288,14 +312,14 @@ impl Default for SyncTargetOptions {
 pub struct SyncTargetAddParams {
     pub vault_id: String,
     pub name: String,
-    /// `webdav` or `openlist`.
+    /// `webdav`, `ftp` or `sftp`.
     pub backend: String,
     #[serde(default)]
     pub root: String,
     /// Backend-specific non-secret options (URL, username, etc).
     #[serde(default)]
     pub config: Value,
-    /// Backend-specific secrets (WebDAV password or OpenList token).
+    /// Backend-specific secrets (`password` for WebDAV/FTP/SFTP).
     #[serde(default)]
     pub secrets: Value,
     #[serde(default)]
@@ -323,6 +347,12 @@ pub struct SyncTargetPatch {
     pub interval_secs: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_policy: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_remote_missing_local: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_local_missing_remote: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exclude: Option<Vec<String>>,
 }
@@ -440,6 +470,12 @@ pub struct SyncTargetInfo {
     pub auto_sync: bool,
     pub interval_secs: u64,
     pub conflict_policy: String,
+    #[serde(default = "default_sync_direction")]
+    pub direction: String,
+    #[serde(default)]
+    pub delete_remote_missing_local: bool,
+    #[serde(default)]
+    pub delete_local_missing_remote: bool,
     pub exclude: Vec<String>,
     pub config: Value,
     pub has_secret: bool,

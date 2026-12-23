@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "FileBox ciphertext bidirectional sync engine (WebDAV / OpenList)"
+description = "FileBox ciphertext bidirectional sync engine (WebDAV / FTP / SFTP)"
 
 [lints]
 workspace = true
@@ -19,9 +19,12 @@ quick-xml = "0.42"
 rand.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 rusqlite = { version = "0.43", features = ["bundled"] }
+russh = "0.45"
+russh-sftp = "2.4"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+suppaftp = { version = "13.1", default-features = false, features = ["tokio"] }
 thiserror.workspace = true
 time.workspace = true
 tokio = { workspace = true, features = ["fs"] }

@@ -1,4 +1,4 @@
-//! FileBox ciphertext sync engine (WebDAV / OpenList).
+//! FileBox ciphertext sync engine (WebDAV / FTP / SFTP).
 //!
 //! Only encrypted files and directory metadata are scanned and transferred;
 //! the sync layer never touches keys or plaintext.
@@ -14,11 +14,12 @@ pub mod scheduler;
 pub mod state;
 pub mod transfer;
 
+pub use backend::ftp::{FtpBackend, FtpConfig};
 pub use backend::memory::MemoryBackend;
-pub use backend::openlist::{OpenListBackend, OpenListConfig};
+pub use backend::sftp::{SftpBackend, SftpConfig};
 pub use backend::webdav::{WebDavBackend, WebDavConfig};
 pub use backend::{Capabilities, EntryKind, RemoteBackend, RemoteEntry};
-pub use diff::{plan_sync, SyncOp, SyncPlan};
+pub use diff::{plan_sync, plan_sync_with_options, PlanOptions, SyncDirection, SyncOp, SyncPlan};
 pub use engine::{EngineConfig, EngineEvent, SyncEngine, SyncObserver, SyncProgress, SyncSummary};
 pub use error::{SyncError, SyncResult};
 pub use exclude::ExcludeRules;

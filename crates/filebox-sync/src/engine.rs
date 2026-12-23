@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::backend::{EntryKind, RemoteBackend, RemoteEntry};
 use crate::conflict::compact_timestamp;
-use crate::diff::{plan_sync, SyncOp};
+use crate::diff::{plan_sync_with_options, PlanOptions, SyncDirection, SyncOp};
 use crate::error::{SyncError, SyncResult};
 use crate::exclude::ExcludeRules;
 use crate::scanner_local::{hash_file, scan_local, LocalEntry};
@@ -26,6 +26,9 @@ pub struct EngineConfig {
     pub target_name: String,
     pub remote_root: String,
     pub exclude: ExcludeRules,
+    pub direction: SyncDirection,
+    pub delete_remote_missing_local: bool,
+    pub delete_local_missing_remote: bool,
     pub retries: u32,
     pub retry_base_delay: Duration,
 }
@@ -236,12 +239,17 @@ impl SyncEngine {
         );
         let base = self.store.load_base()?;
         let timestamp = compact_timestamp();
-        let plan = plan_sync(
+        let plan = plan_sync_with_options(
             &local_map,
             &remote_map,
             &base,
             &self.config.target_name,
             &timestamp,
+            &PlanOptions {
+                direction: self.config.direction,
+                delete_remote_missing_local: self.config.delete_remote_missing_local,
+                delete_local_missing_remote: self.config.delete_local_missing_remote,
+            },
         );
 
         let total = plan.ops.len() as u64;
