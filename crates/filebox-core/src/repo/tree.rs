@@ -250,10 +250,24 @@ impl VaultRepo {
         let mut entries = Vec::new();
         let rd = fs::read_dir(&resolved.cipher_abs).map_err(map_io)?;
         for entry_result in rd {
-            let entry = entry_result.map_err(Error::Io)?;
+            let entry = match entry_result {
+                Ok(entry) => entry,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %dir,
+                        error = %err,
+                        "skipping unreadable directory entry in encrypted vault"
+                    );
+                    continue;
+                }
+            };
             let file_name = entry.file_name();
             let Some(cipher_name) = file_name.to_str() else {
-                return Err(Error::CorruptFile("non-UTF-8 entry name on disk"));
+                tracing::warn!(
+                    dir = %dir,
+                    "skipping non-UTF-8 ciphertext entry name in encrypted vault"
+                );
+                continue;
             };
             if cipher_name == DIR_META_FILE {
                 continue;
@@ -261,22 +275,65 @@ impl VaultRepo {
             if is_root && cipher_name == VAULT_DIR {
                 continue;
             }
-            let plain_name = decrypt_name(name_key, resolved.meta.dir_id(), cipher_name)?;
-            let plain_path = dir.join_validated(plain_name.clone());
+            let plain_name = match decrypt_name(name_key, resolved.meta.dir_id(), cipher_name) {
+                Ok(name) => name,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %dir,
+                        cipher_name = %cipher_name,
+                        error = %err,
+                        "skipping undecryptable entry in encrypted vault (corrupt name or wrong key)"
+                    );
+                    continue;
+                }
+            };
+            let plain_path = match dir.join(&plain_name) {
+                Ok(path) => path,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %dir,
+                        cipher_name = %cipher_name,
+                        error = %err,
+                        "skipping entry with invalid decrypted name in encrypted vault"
+                    );
+                    continue;
+                }
+            };
             if self.inner.is_pending_delete(&plain_path.to_string()) {
                 continue;
             }
-            let md = entry.metadata().map_err(Error::Io)?;
+            let md = match entry.metadata() {
+                Ok(md) => md,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %dir,
+                        cipher_name = %cipher_name,
+                        error = %err,
+                        "skipping entry whose metadata cannot be read"
+                    );
+                    continue;
+                }
+            };
             let file_type = md.file_type();
             if file_type.is_symlink() {
-                return Err(Error::Unsupported("symbolic links are not supported"));
+                tracing::warn!(
+                    dir = %dir,
+                    cipher_name = %cipher_name,
+                    "skipping symbolic link in encrypted vault"
+                );
+                continue;
             }
             let kind = if file_type.is_dir() {
                 EntryKind::Directory
             } else if file_type.is_file() {
                 EntryKind::File
             } else {
-                return Err(Error::Unsupported("unexpected entry type"));
+                tracing::warn!(
+                    dir = %dir,
+                    cipher_name = %cipher_name,
+                    "skipping special/unsupported entry in encrypted vault"
+                );
+                continue;
             };
             entries.push(DirEntry {
                 name: plain_name,

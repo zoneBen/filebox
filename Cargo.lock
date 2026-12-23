@@ -865,6 +865,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "time",
+ "tracing",
  "zeroize",
 ]
 
@@ -921,6 +922,7 @@ dependencies = [
  "rustix",
  "tempfile",
  "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]
@@ -945,6 +947,7 @@ dependencies = [
  "filebox-mount",
  "log",
  "tempfile",
+ "tracing",
  "widestring",
  "winapi",
 ]

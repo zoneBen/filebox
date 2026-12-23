@@ -114,14 +114,6 @@ impl PlainRelPath {
         }
         Ok(Self { components })
     }
-
-    /// Append a raw component list without re-validating (internal use for
-    /// already-validated decrypted names).
-    pub(crate) fn join_validated(&self, name: String) -> Self {
-        let mut components = self.components.clone();
-        components.push(name);
-        Self { components }
-    }
 }
 
 impl fmt::Display for PlainRelPath {

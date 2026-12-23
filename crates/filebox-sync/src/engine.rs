@@ -22,6 +22,8 @@ use crate::transfer::{
 
 /// Remote temp artifacts older than this are cleaned up on the next sync run.
 const STALE_REMOTE_TEMP_AGE_MS: i64 = 24 * 60 * 60 * 1_000;
+/// Per-directory metadata file present in every valid encrypted directory.
+const DIR_META_FILE_NAME: &str = ".filebox-dir";
 
 /// Configuration for one engine run against a target.
 #[derive(Debug, Clone)]
@@ -244,11 +246,16 @@ impl SyncEngine {
             .map_err(|err| {
                 SyncError::Io(std::io::Error::other(format!("scan task failed: {err}")))
             })??;
-        let local_map: BTreeMap<String, LocalEntry> = local_entries
+        let mut local_map: BTreeMap<String, LocalEntry> = local_entries
             .into_iter()
             .filter(|entry| is_safe_rel(&entry.rel_path))
             .map(|entry| (entry.rel_path.clone(), entry))
             .collect();
+        let _local_pruned = prune_orphan_empty_dirs(
+            &mut local_map,
+            |entry| entry.kind == EntryKind::Dir,
+            "local",
+        );
         let scanned_local = local_map.len();
 
         self.store.init_meta(
@@ -328,6 +335,11 @@ impl SyncEngine {
                 }
             }
         }
+        let remote_pruned = prune_orphan_empty_dirs(
+            &mut remote_map,
+            |entry| entry.kind == EntryKind::Dir,
+            "remote",
+        );
         let scanned_remote = remote_map.len();
 
         emit(
@@ -463,6 +475,7 @@ impl SyncEngine {
             && summary.deferred == 0
             && !abort_round
             && (plan.ops.iter().any(op_mutates_remote)
+                || remote_pruned > 0
                 || (self.config.direction == SyncDirection::UploadOnly && !used_index));
         if should_store_index {
             let base_now = self.store.load_base()?;
@@ -791,6 +804,42 @@ impl SyncEngine {
             hash: Some(hash),
         })
     }
+}
+
+fn prune_orphan_empty_dirs<T>(
+    map: &mut BTreeMap<String, T>,
+    is_dir: impl Fn(&T) -> bool,
+    side: &str,
+) -> usize {
+    let dirs: Vec<String> = map
+        .iter()
+        .filter(|(_, entry)| is_dir(entry))
+        .map(|(path, _)| path.clone())
+        .collect();
+    let mut pruned = 0usize;
+    for dir in dirs {
+        if dir.is_empty() {
+            continue;
+        }
+        let meta = format!("{dir}/{DIR_META_FILE_NAME}");
+        if map.contains_key(&meta) {
+            continue;
+        }
+        let prefix = format!("{dir}/");
+        let has_other_child = map
+            .keys()
+            .any(|key| key.starts_with(&prefix) && key != &meta);
+        if !has_other_child {
+            map.remove(&dir);
+            pruned += 1;
+            tracing::warn!(
+                side,
+                path = %dir,
+                "skipping orphan empty directory without .filebox-dir"
+            );
+        }
+    }
+    pruned
 }
 
 fn op_mutates_remote(op: &SyncOp) -> bool {

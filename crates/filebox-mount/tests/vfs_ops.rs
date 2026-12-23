@@ -709,6 +709,64 @@ fn events_are_emitted_for_mutations() {
 }
 
 #[test]
+fn readdir_skips_corrupt_and_undecryptable_entries() {
+    let tv = TestVault::new();
+    let root = tv.root();
+    let (_attr, fh) = tv
+        .vfs
+        .create(root, "good.txt", OpenFlags::read_write(), 0o644)
+        .unwrap();
+    tv.vfs.write(fh, 0, b"good").unwrap();
+    tv.vfs.release(fh).unwrap();
+
+    let (_attr, fh) = tv
+        .vfs
+        .create(root, "bad.bin", OpenFlags::read_write(), 0o644)
+        .unwrap();
+    tv.vfs.write(fh, 0, b"bad").unwrap();
+    tv.vfs.release(fh).unwrap();
+
+    // Corrupt the encrypted header of bad.bin (ciphertext size 40+3+20 = 63).
+    let mut file_corrupted = false;
+    for entry in std::fs::read_dir(&tv.root_dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() && entry.metadata().unwrap().len() == 63 {
+            let path = entry.path();
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[10] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            file_corrupted = true;
+        }
+    }
+    assert!(file_corrupted, "bad.bin ciphertext not found");
+
+    tv.vfs.mkdir(root, "bad_dir", 0o755).unwrap();
+    let mut dir_corrupted = false;
+    for entry in std::fs::read_dir(&tv.root_dir).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() && entry.file_name() != ".filebox" {
+            let meta = entry.path().join(".filebox-dir");
+            if meta.is_file() {
+                let mut bytes = std::fs::read(&meta).unwrap();
+                bytes[10] ^= 1;
+                std::fs::write(&meta, bytes).unwrap();
+                dir_corrupted = true;
+            }
+        }
+    }
+    assert!(dir_corrupted, "child .filebox-dir not found");
+    std::fs::write(tv.root_dir.join("not!valid"), b"junk").unwrap();
+    std::fs::write(tv.root_dir.join("AAAA"), b"junk").unwrap();
+
+    tv.vfs.invalidate_all();
+    let entries = tv.vfs.readdir(root).unwrap();
+    let names: Vec<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    assert_eq!(names, vec!["good.txt"]);
+    assert!(tv.vfs.lookup(root, "bad.bin").is_err());
+    assert!(tv.vfs.lookup(root, "bad_dir").is_err());
+}
+
+#[test]
 fn statfs_reports_underlying_volume() {
     let tv = TestVault::new();
     let stats = tv.vfs.statfs();

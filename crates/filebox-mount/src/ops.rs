@@ -306,14 +306,62 @@ impl VfsOps for Vfs {
         let entries = self.repo.read_dir(&path).map_err(VfsError::from)?;
         let mut out = Vec::with_capacity(entries.len());
         for entry in entries {
-            let child = path.join(&entry.name).map_err(VfsError::from)?;
-            let child_ino = self.ino_for_path(&child);
-            let kind = match entry.kind {
-                EntryKind::File => FileKind::File,
-                EntryKind::Directory => FileKind::Directory,
+            let child = match path.join(&entry.name) {
+                Ok(child) => child,
+                Err(err) => {
+                    tracing::warn!(
+                        dir = %path,
+                        entry = %entry.name,
+                        error = %err,
+                        "skipping entry with invalid mounted path"
+                    );
+                    continue;
+                }
             };
+            // Validate that the entry's directory metadata or file header can
+            // actually be read before exposing it. A single corrupt/undecryptable
+            // file or directory must never make the whole mount unreadable.
+            let attr = if let Some(child_ino) = self.ino_of_path(&child) {
+                if let Some(attr) = self.attrs.get(child_ino) {
+                    attr
+                } else {
+                    match self.repo.stat(&child) {
+                        Ok(info) => {
+                            let attr = attr_from_info(child_ino, &info, &self.config);
+                            self.attrs.insert(attr.clone());
+                            attr
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                path = %child,
+                                error = %err,
+                                "skipping corrupt or undecryptable vault entry"
+                            );
+                            continue;
+                        }
+                    }
+                }
+            } else {
+                match self.repo.stat(&child) {
+                    Ok(info) => {
+                        let child_ino = self.ino_for_path(&child);
+                        let attr = attr_from_info(child_ino, &info, &self.config);
+                        self.attrs.insert(attr.clone());
+                        attr
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %child,
+                            error = %err,
+                            "skipping corrupt or undecryptable vault entry"
+                        );
+                        continue;
+                    }
+                }
+            };
+            let kind = attr.kind;
             out.push(DirEntry {
-                ino: child_ino,
+                ino: attr.ino,
                 name: entry.name,
                 kind,
             });

@@ -526,21 +526,19 @@ fn corrupt_dir_meta_and_unknown_ciphertext_names_are_reported() {
         Err(Error::CorruptFile(_))
     ));
 
-    // Unknown raw ciphertext-name entry in a directory.
+    // Unknown raw ciphertext-name entries are skipped (and logged) so one
+    // corrupt/foreign entry cannot break the whole directory listing.
     let vault2 = TestVault::new();
+    vault2.repo.write_file(&p("good.txt"), b"ok").unwrap();
     std::fs::write(vault2.root.join("not!valid"), b"junk").unwrap();
-    assert!(matches!(
-        vault2.repo.read_dir(&p("")),
-        Err(Error::CorruptFile(_))
-    ));
-
-    // A well-formed base64url name with wrong version byte also fails.
+    std::fs::write(vault2.root.join("AAAA"), b"junk").unwrap();
+    assert_eq!(
+        names(&vault2.repo.read_dir(&p("")).unwrap()),
+        vec!["good.txt"]
+    );
     let vault3 = TestVault::new();
     std::fs::write(vault3.root.join("AAAA"), b"junk").unwrap();
-    assert!(matches!(
-        vault3.repo.read_dir(&p("")),
-        Err(Error::CorruptFile(_))
-    ));
+    assert!(vault3.repo.read_dir(&p("")).unwrap().is_empty());
 }
 
 #[test]

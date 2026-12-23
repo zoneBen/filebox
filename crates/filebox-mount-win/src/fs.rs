@@ -393,7 +393,14 @@ impl<'c, 'h: 'c> FileSystemHandler<'c, 'h> for MountHandler {
         for entry in entries {
             let attr = match self.vfs.lookup(context.ino, &entry.name) {
                 Ok(attr) => attr,
-                Err(err) => return Err(ntstatus_from_vfs(err)),
+                Err(err) => {
+                    tracing::warn!(
+                        entry = %entry.name,
+                        error = %err,
+                        "Dokan skipping corrupt or undecryptable entry"
+                    );
+                    continue;
+                }
             };
             let Ok(wide_name) = U16CString::from_str(&entry.name) else {
                 continue;

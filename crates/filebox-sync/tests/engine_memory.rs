@@ -627,3 +627,97 @@ async fn download_only_uses_remote_index_without_listing_remote() {
     assert_eq!(second.uploaded, 0);
     assert_eq!(backend.list_calls(), 0);
 }
+
+#[tokio::test]
+async fn orphan_empty_directory_is_skipped_for_sync_and_index() {
+    let h = Harness::new();
+    let backend = Arc::new(NoHashBackend::new(h.backend.clone()));
+    // Remote has an orphan empty ciphertext directory with no .filebox-dir
+    // metadata (the kind of stale entry that used to break mounted vaults).
+    backend.mkdir("ghost-dir").await.unwrap();
+    filebox_sync::index::store(
+        backend.as_ref(),
+        vec![RemoteEntry {
+            path: "ghost-dir".into(),
+            kind: filebox_sync::EntryKind::Dir,
+            size: 0,
+            mtime_ms: Some(100),
+            etag: None,
+            hash: None,
+        }],
+    )
+    .await
+    .unwrap();
+    let make_config = |direction| EngineConfig {
+        vault_id: "vault-1".to_string(),
+        vault_root: h.root.clone(),
+        target_id: "target-1".to_string(),
+        target_name: "Test NAS".to_string(),
+        remote_root: "/backup".to_string(),
+        exclude: ExcludeRules::new(vec![]),
+        direction,
+        delete_remote_missing_local: false,
+        delete_local_missing_remote: false,
+        retries: 2,
+        retry_base_delay: Duration::from_millis(1),
+        daily_upload_limit_bytes: 0,
+    };
+
+    // Download-only must not materialize the orphan directory locally.
+    let store = Arc::new(SyncStore::open(&h.db_path).unwrap());
+    let engine = SyncEngine::new(
+        make_config(SyncDirection::DownloadOnly),
+        backend.clone(),
+        store,
+    );
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.downloaded, 0);
+    assert!(!h.root.join("ghost-dir").exists());
+
+    // Upload-only rewrites the stale index without the orphan entry.
+    h.write("real.bin", b"abc");
+    let store = Arc::new(SyncStore::open(&h.db_path).unwrap());
+    let engine = SyncEngine::new(
+        make_config(SyncDirection::UploadOnly),
+        backend.clone(),
+        store,
+    );
+    let summary = engine.run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.uploaded, 1);
+    let loaded = filebox_sync::index::load(backend.as_ref()).await.unwrap();
+    assert!(loaded.iter().all(|entry| entry.path != "ghost-dir"));
+    assert!(loaded.iter().any(|entry| entry.path == "real.bin"));
+
+    // A local orphan empty directory without .filebox-dir is neither uploaded
+    // nor added to the remote index.
+    let h2 = Harness::new();
+    std::fs::create_dir(h2.root.join("local-ghost")).unwrap();
+    let backend2 = Arc::new(NoHashBackend::new(h2.backend.clone()));
+    let store2 = Arc::new(SyncStore::open(&h2.db_path).unwrap());
+    let engine2 = SyncEngine::new(
+        EngineConfig {
+            vault_id: "vault-1".to_string(),
+            vault_root: h2.root.clone(),
+            target_id: "target-1".to_string(),
+            target_name: "Test NAS".to_string(),
+            remote_root: "/backup".to_string(),
+            exclude: ExcludeRules::new(vec![]),
+            direction: SyncDirection::UploadOnly,
+            delete_remote_missing_local: false,
+            delete_local_missing_remote: false,
+            retries: 2,
+            retry_base_delay: Duration::from_millis(1),
+            daily_upload_limit_bytes: 0,
+        },
+        backend2.clone(),
+        store2,
+    );
+    let summary = engine2.run_once(None).await.unwrap();
+    assert_eq!(summary.errors, 0);
+    assert_eq!(summary.uploaded, 0);
+    assert!(!h2.backend.contains("local-ghost"));
+    let loaded = filebox_sync::index::load(backend2.as_ref()).await.unwrap();
+    assert!(loaded.iter().all(|entry| entry.path != "local-ghost"));
+}
