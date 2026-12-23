@@ -24,6 +24,7 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 
 ### Fixed
 
+- Windows installer/updater now stops the running FileBox tray process and gracefully shuts down `fileboxd` (falling back to `taskkill`) before copying or deleting files in both pre-install and pre-uninstall hooks, so `fileboxd.exe` is no longer left locked and updates/uninstalls can remove and replace it cleanly.
 - WebDAV uploads now `PUT` directly to the final remote path with size verification instead of uploading to a temporary `.fb-*.filebox-part` file and renaming via `MOVE`. Servers with broken/unimplemented `MOVE` or `DELETE` (e.g. some cloud-drive WebDAV gateways returning 502) no longer accumulate one stray temp file per retry; sync uploads succeed on them.
 - Remote sync temp artifacts (`.filebox-part` / `.filebox-tmp`) older than 24 hours are now cleaned up best-effort on the next sync round (per-item delete failures are logged and retried next round).
 - "Open location" for mounted Windows drive letters (`Z:`) now normalizes to `Z:\` before validating/opening in Explorer; open-location failures show a localized error and browser mode copies the host path.

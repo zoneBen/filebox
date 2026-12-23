@@ -55,11 +55,40 @@ filebox_dokan_install:
   ${EndIf}
 FunctionEnd
 
+; Stop the tray shell and daemon before updating or uninstalling so
+; fileboxd.exe / the desktop binary are not locked when NSIS deletes or
+; replaces them. The GUI is stopped first to keep its bridge from respawning
+; the daemon; then fileboxctl asks fileboxd to shut down gracefully
+; (unmounting vaults and flushing state), with taskkill as a fallback for
+; stale/older daemons. Implemented as a macro (not a Function) so it is only
+; expanded inside install/uninstall sections after Tauri defines are available.
+!macro FileBoxStopRunningProcesses
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\taskkill.exe" /IM "${MAINBINARYNAME}.exe" /F'
+  Pop $0
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\taskkill.exe" /IM "FileBox.exe" /F'
+  Pop $0
+
+  ${If} ${FileExists} "$INSTDIR\fileboxctl.exe"
+    nsExec::ExecToLog /TIMEOUT=5000 '"$INSTDIR\fileboxctl.exe" --no-auto-start daemon stop'
+    Pop $0
+    Sleep 2000
+  ${EndIf}
+
+  nsExec::ExecToLog /TIMEOUT=15000 '"$SYSDIR\taskkill.exe" /IM "fileboxd.exe" /F'
+  Pop $0
+  Sleep 500
+!macroend
+
+!macro NSIS_HOOK_PREINSTALL
+  !insertmacro FileBoxStopRunningProcesses
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FileBox" '"$INSTDIR\${MAINBINARYNAME}.exe"'
   Call FileBoxEnsureDokanDriver
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro FileBoxStopRunningProcesses
   DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "FileBox"
 !macroend

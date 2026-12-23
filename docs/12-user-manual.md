@@ -55,7 +55,7 @@ sudo ./install.sh                    # 可选: --prefix /opt/apps/filebox --no-s
 1. 运行 `FileBox_<version>_x64-setup.exe`，按当前用户安装到 `%LOCALAPPDATA%\Programs\FileBox\`；
 2. 安装包内置官方 Dokan2 驱动安装程序（Dokany v2.3.1）。安装时会检测驱动，如未安装则询问是否现在安装（弹出 UAC 管理员确认，可跳过）；安装完成后如提示需重启，请重启 Windows 再挂载；
 3. 也可跳过驱动安装先使用保险箱与云同步；之后在桌面应用的「挂载」页或挂载对话框中点击 **安装 Dokan2 驱动** 一键安装；
-4. 安装器会写入当前用户登录自启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），启动 `FileBox.exe` 托盘；卸载时自动移除（不卸载已安装的 Dokan2 驱动）；
+4. 安装器会写入当前用户登录自启动项（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`），启动 `FileBox.exe` 托盘；卸载时自动移除（不卸载已安装的 Dokan2 驱动）；覆盖安装/卸载前安装器会自动结束正在运行的 `FileBox.exe` 并请求 `fileboxd` 优雅退出（先卸载挂载，失败时强制结束），避免 `fileboxd.exe` 被占用而无法替换或删除；
 5. 数据目录：`%LOCALAPPDATA%\FileBox\`（`config\`、`logs\`、`data\`、`run\`）。卸载默认保留用户数据；
 6. 安装包不内嵌 WebView2 运行时以保持体积小巧：Windows 10/11 通常已随 Edge 自带，缺失时安装器会联网下载并运行 WebView2 Bootstrapper（离线环境请预先安装 WebView2 Runtime）；MSVC 运行库 DLL 会随程序目录一并安装，无需单独安装 VC++ Redistributable。
 
