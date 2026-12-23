@@ -188,12 +188,13 @@ crates/filebox-sync/
 │   ├── backend/
 │   │   ├── mod.rs         # RemoteBackend trait、RemoteEntry、Capabilities
 │   │   ├── webdav.rs      # WebDAV 客户端（PROPFIND/GET/PUT/MOVE/MKCOL/DELETE，XML 解析）
-│   │   ├── openlist.rs    # OpenList REST API 客户端（/api/fs/* + raw_url 下载）
+│   │   ├── ftp.rs         # FTP 客户端（suppaftp/tokio：MLSD/LIST/RETR/STOR/MKD/RMD/RNFR/RNTO）
+│   │   ├── sftp.rs        # SFTP 客户端（russh + russh-sftp）
 │   │   └── memory.rs      # 内存后端（测试与本地模拟）
 │   └── error.rs           # SyncError（Auth/NotFound/Conflict/Retryable/...）
 └── tests/
     ├── engine_memory.rs   # 内存后端引擎集成测试
-    └── backends_http.rs   # axum 模拟 WebDAV/OpenList 测试
+    └── backends_http.rs   # axum 模拟 WebDAV/FTP/SFTP 测试
 ```
 
 ## 7.5 crates/filebox-web

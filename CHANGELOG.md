@@ -2,6 +2,26 @@
 
 All notable changes to FileBox are documented here. Format follows Keep a Changelog; versions use semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- Sync targets now support **WebDAV, FTP and SFTP** (OpenList backend removed) with per-target **sync direction**: bidirectional, upload-only (local → cloud) or download-only (cloud → local). One-way modes include opt-in deletion flags (`delete_remote_missing_local`, `delete_local_missing_remote`), both off by default to preserve unmatched files.
+- Vault usage: `vault.usage` / `GET /api/vaults/{id}/usage` reports encrypted storage bytes and file count; shown on the vault list and overview tab.
+- Tray menu follows the UI language (default Chinese, updates immediately when language changes in Settings); tray Quit now unmounts all active mounts and shuts down the daemon before exiting.
+- `vault.usage` fake/HTTP/RPC test coverage and sync direction planning tests.
+
+### Changed
+
+- Security tab redesigned into a single compact action list (change password, export recovery key, lock, remove) with dialogs instead of stacked inline forms.
+- Mount buttons are hidden on vault cards/header/overview/mount tab when the vault already has an active mount.
+- Recovery key export default filename and server-side default export path now use `<vault_id>.fbkey`.
+
+### Fixed
+
+- "Open location" for mounted Windows drive letters (`Z:`) now normalizes to `Z:\` before validating/opening in Explorer; open-location failures show a localized error and browser mode copies the host path.
+- Preserved timestamps and Linux atime fixes from earlier patches.
+
 ## [0.1.0] - 2026-12-22
 
 ### Added
@@ -13,7 +33,7 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 - **Desktop & Web UI (M4/M4.5)**: shared React 18 + TypeScript + Vite frontend, Tauri 2 Windows tray shell with automatic daemon launch/RPC bridge, built-in loopback HTTP/WebSocket server (`filebox-web`) with token login, HttpOnly session cookies, CSRF header enforcement, CSP/security headers, embedded frontend assets, browser-mode upload of recovery keys and default export paths, `fileboxctl web-url` / `web-token`.
 - **Sync (M5)**: `filebox-sync` ciphertext bidirectional sync engine with three-way SQLite baseline, conflict copies (keep both), modified-vs-deleted preservation, truncated-remote healing, WebDAV and OpenList REST backends, memory backend; daemon sync target registry/workers/timers/VFS event debounce and sync RPC/HTTP APIs; Sync tab with target wizard, progress, controls, connection test and conflict list.
 - **Packaging & CI (M6)**: Linux deb/rpm/tar.gz packaging with systemd unit, `/opt/apps/filebox/` layout, FUSE setup and unprivileged `filebox` service user; Windows NSIS installer with Tauri sidecars (`fileboxd.exe`, `fileboxctl.exe`), HKCU login autostart hook and Dokan2 guidance; GitHub Actions CI (`ci.yml`) and release workflow (`release.yml`) for `v*` tags and manual dispatch with SHA256SUMS; user manual, security policy, security review, release checklist, dual MIT/Apache-2.0 license texts.
-- **Tests**: format vectors and property tests, repository and concurrency tests, VFS/mount integration (Windows Dokan + Linux FUSE gated), daemon IPC and web API integration, WebDAV/OpenList mock HTTP tests, randomized sync convergence/retry/malicious-path tests, multi-megabyte streaming test, frontend Vitest suites.
+- **Tests**: format vectors and property tests, repository and concurrency tests, VFS/mount integration (Windows Dokan + Linux FUSE gated), daemon IPC and web API integration, WebDAV/FTP/SFTP mock HTTP tests, randomized sync convergence/retry/malicious-path tests, multi-megabyte streaming test, frontend Vitest suites.
 
 ### Known Limitations
 

@@ -12,7 +12,7 @@
 | vault | create/unlock/lock 流程；错误密码；改密前后密文可读；import 各分支（新目录、空目录、已有 vault_id 匹配/不匹配、无 vault.json 但存在 dir_meta） |
 | mount | VfsOps 语义（延迟删除、句柄共享、属性缓存失效、rename 语义、路径校验、错误映射）；平台错误码映射表 |
 | sync | 三向决策表全组合；冲突副本命名（含重名与扩展名）；排除规则；半写远端保护；调度防抖/互斥/排队；状态库 CRUD 与迁移 |
-| backends | WebDAV XML 解析与请求生成（httpmock）；OpenList 分页/上传头/移动；错误映射与重试分类 |
+| backends | WebDAV XML 解析与请求生成（axum 模拟）；FTP MLSD/LIST 解析；SFTP 路径校验；错误映射与重试分类 |
 | ipc | 编解码、帧上限、未知方法、错误结构、客户端重连 |
 
 ### 1.2 属性测试（proptest）
@@ -74,7 +74,7 @@
 
 ## 4. 文档与发布清单
 
-- 用户文档：安装（含 Dokan/FUSE 前置条件）、创建/打开保险箱、挂载使用、同步配置（WebDAV/OpenList 示例）、密钥导出与恢复、常见问题（忘记密码、驱动缺失、冲突处理、只读挂载）。
+- 用户文档：安装（含 Dokan/FUSE 前置条件）、创建/打开保险箱、挂载使用、同步配置（WebDAV/FTP/SFTP 示例）、密钥导出与恢复、常见问题（忘记密码、驱动缺失、冲突处理、只读挂载）。
 - 发布前检查：版本号、CHANGELOG、许可与第三方声明（cargo deny 检查）、无硬编码凭据/调试日志、测试全绿、安装包冒烟测试（虚拟机 Linux/Windows）。
 - 安全提示固定写入文档与 UI：密钥/密码遗失无法恢复；恢复密钥离线保存；WebDAV 建议 HTTPS。
 

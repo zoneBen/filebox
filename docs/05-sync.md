@@ -1,10 +1,10 @@
-# 05 云同步设计（WebDAV / OpenList 自动双向同步）
+# 05 云同步设计（WebDAV / FTP / SFTP 自动双向同步）
 
-> **核心约束：远端（WebDAV / OpenList）上存储的始终是加密后的密文文件**。加密在本地完成，同步引擎只搬运密文目录树；远端服务/云端看不到任何文件名与内容的明文，也无需理解加密格式。本地 ↔ 远端双向同步的两个方向均以密文为单位。
+> **核心约束：远端（WebDAV / FTP / SFTP）上存储的始终是加密后的密文文件**。加密在本地完成，同步引擎只搬运密文目录树；远端服务/云端看不到任何文件名与内容的明文，也无需理解加密格式。本地 ↔ 远端双向同步的两个方向均以密文为单位。
 
 ## 1. 目标与原则
 
-1. 将**本地密文库根目录**（仅密文文件与 `.filebox-dir`）与远端目录（WebDAV 或 OpenList）自动双向同步；**上传的是密文，下载的也是密文**，解密只发生在本地挂载层。
+1. 将**本地密文库根目录**（仅密文文件与 `.filebox-dir`）与远端目录（WebDAV、FTP 或 SFTP）自动双向同步；**上传的是密文，下载的也是密文**，解密只发生在本地挂载层。
 2. 同步层只处理密文文件与 metadata 文件，**不接触密钥与明文**：云端零知识。
 3. 冲突不丢数据：双方修改时保留本地版本，远端版本另存为冲突副本并产生通知。
 4. 幂等、可重试、崩溃可恢复：以远端/本地实际状态 + 本地同步基线库为准，任何中断后重新扫描即可收敛。
@@ -57,7 +57,7 @@ pub struct RemoteEntry {
     pub size: u64,
     pub mtime: Option<SystemTime>,
     pub etag: Option<String>, // 优先使用 etag/content hash
-    pub hash: Option<String>, // 可选内容哈希（OpenList md5 等）
+    pub hash: Option<String>, // 可选内容哈希（如 sha256/md5，后端支持时）
 }
 
 pub struct Capabilities {
@@ -83,21 +83,11 @@ pub struct Capabilities {
 - 错误：HTTP 401/403 → `Auth`；404 → `NotFound`；409/423 → 可重试；5xx/超时 → 可重试（指数退避 + 抖动，最大重试次数可配）。
 - TLS：`rustls`，校验证书；私有 CA 可通过系统证书库或后续配置。
 
-### 4.2 OpenList 后端
+### 4.2 FTP / SFTP 后端
 
-OpenList（AList 分支）提供两种接入方式：
-
-1. **rclone/原生协议**（通过 OpenList 的 WebDAV 端点 `/dav`）：可直接复用 WebDAV 后端。
-2. **OpenList REST API**（推荐作为原生适配，能力更完整）：
-   - 认证：`Authorization: <token>`（用户在 OpenList 后台获取 token），可选 `POST /api/auth/login` 用户名密码换取 token（保存 token 刷新策略，v1 简化为用户填 token）。
-   - 列表：`POST /api/fs/list` `{path, password, page, per_page, refresh}` → `content[]` 含 `name,size,is_dir,modified,hashinfo/sign`；递归分页列举。
-   - 获取/下载：`POST /api/fs/get` 拿 `raw_url` / `sign` 下载链接；`GET` 流式下载。
-   - 上传：`PUT /api/fs/put`（`File-Path` header URL 编码，body 为文件流；或 `/api/fs/form` multipart），大文件由 OpenList 转发到驱动。
-   - 新建目录：`POST /api/fs/mkdir` `{path}`。
-   - 删除：`POST /api/fs/remove` `{dir, names}`；批量。
-   - 移动/重命名：`POST /api/fs/move` `{src_dir, dst_dir, names}` + `/api/fs/rename` `{path, name}`。
-   - 元数据哈希：OpenList 支持部分驱动返回 md5；若不可用回退为大小+mtime 比对 + 需要时下载校验。
-- API 版本兼容：封装在 `openlist.rs`，对未知/变更字段宽容解析（`#[serde(default)]`），失败时提示可回退为 OpenList WebDAV 端点。
+- **FTP（`backend/ftp.rs`，suppaftp/tokio）**：登录后强制二进制传输；递归 `MLSD`（不支持时回退 `LIST` 解析），`SIZE`/`MDTM` 或列目录获取大小与修改时间；`MKD` 逐级建目录（已存在视为成功）、`STOR` 上传、`RETR` 流式下载、`DELE`/`RMD` 删除、`RNFR/RNTO` 重命名（覆盖模式先删除目标）、`NOOP` 探测。元数据无 etag/hash 时按 size+mtime 比对。
+- **SFTP（`backend/sftp.rs`，russh + russh-sftp）**：SSH 密码认证 + `sftp` 子系统；认证/通道错误分类为 `Auth`/`Retryable`；`read_dir` 递归列举（跳过符号链接）、`metadata` 检查、`open`/`create` 流式读写、`create_dir` 逐级建目录、`remove_dir`/`remove_file`、`rename`（覆盖模式先删除目标）、`metadata` 探测。v1 首次连接接受所配置主机密钥（建议配置可信网络/服务器）。
+- 两者都只传输密文文件与加密目录名；相对路径经统一规范化校验（拒绝 `..`、空段、反斜杠、NUL）。FTP 为明文传输（仅建议内网），公网优先 SFTP。
 
 ### 4.3 内存后端
 
@@ -176,7 +166,7 @@ CREATE TABLE conflicts (
 - 根前缀（用户配置的远端目录，如 `/filebox/backup`）下列举全部条目用于算法（v1 全量列举，减少复杂状态；大型云盘可后续按目录分片/缓存 etag）。
 - 统一相对路径（去掉远端根前缀）。
 - 远端排除同样跳过 `.filebox/`（若存在旧数据）与 `*.filebox-part` 临时文件；**但远端不应有 `*.filebox-part` 残留会清理**（清理规则：超过 24h 的临时文件删除）。
-- 远端指纹：优先 etag（WebDAV 的弱/强 etag 直接比较字符串）；OpenList 若能拿到 md5 则 `md5:<hex>`；否则 `size:mtime` 近似（可能漏检远端内容变更但 mtime 变了；若 mtime 缺失则退化为逐次下载 hash——通过配置 `remote_hash_policy` 控制）。
+- 远端指纹：优先 etag（WebDAV 的弱/强 etag 直接比较字符串）；否则 `size:mtime` 近似（可能漏检远端内容变更但 mtime 变了；若 mtime 缺失则退化为逐次下载 hash——通过配置 `remote_hash_policy` 控制）。
 
 ## 7. 三向比对与决策
 
@@ -266,7 +256,7 @@ pub struct SyncScheduler {
 id = "uuid"
 vault_id = "..."
 name = "我的 NAS"
-backend = "webdav"        # webdav | openlist
+backend = "webdav"        # webdav | ftp | sftp
 root = "/filebox/backup"  # 远端根前缀
 enabled = true
 auto_sync = true
@@ -277,19 +267,21 @@ exclude = ["**/Thumbs.db", "**/.DS_Store"]
 url = "https://nas.example.com/dav"
 username = "user"
 # 密码不写明文配置文件：使用 OS keyring（keyring crate）或加密配置存储，见 06 文档
-[backend.openlist]
-url = "http://localhost:5244"
-# token 存 keyring
+[backend.sftp]
+host = "sftp.example.com"
+port = 22
+username = "backup"
+# 密码存凭据文件/keyring
 ```
 
-凭据存储：WebDAV 密码 / OpenList token 通过系统凭据库保存（Windows Credential Manager / Linux Secret Service，`keyring` crate）；无 keyring 环境（无桌面 Linux）回退到权限 0600 的 `credentials.json`（文档明示风险）。GUI 表单仅显示“已保存/未保存”。
+凭据存储：WebDAV/FTP/SFTP 密码当前保存在权限 0600 的 `credentials.json`（系统 keyring 接入留待后续加固）；GUI 表单仅显示“已保存/未保存”。
 
 ## 11. 测试要点
 
 - 决策表单测覆盖上表所有组合（含删除/修改冲突及半写保护）。
 - 集成测试用 `memory` 后端：随机操作序列（本地/远端增删改）+ 随机同步 → 最终两侧一致（无冲突时）；冲突时本地保留且副本出现。
 - WebDAV 后端对 `wiremock`/`httpmock` 模拟服务器测试请求格式、XML 解析、错误重试。
-- OpenList 后端对录制响应测试分页列举、下载签名 URL、上传 header 编码。
+- FTP 解析（MLSD/LIST）与 SFTP 路径校验单元测试；WebDAV 通过 axum 模拟服务器测试。
 - 断点/崩溃模拟：执行到某步骤中断后重跑结果收敛；半写远端文件保护规则生效。
 
 
@@ -306,7 +298,8 @@ crates/filebox-sync/
 │   ├── backend/
 │   │   ├── mod.rs         # RemoteBackend trait、RemoteEntry、EntryKind、Capabilities
 │   │   ├── webdav.rs      # WebDAV：PROPFIND/GET/PUT/MOVE/MKCOL/DELETE + XML 解析
-│   │   ├── openlist.rs    # OpenList REST：list/get/put/mkdir/remove/move/rename + 下载
+│   │   ├── ftp.rs         # FTP：MLSD/LIST、RETR/STOR/MKD/RMD/RNFR/RNTO
+│   │   ├── sftp.rs        # SFTP：russh 连接、目录递归、读写/删除/重命名
 │   │   └── memory.rs      # 内存后端与测试辅助
 │   ├── exclude.rs         # 内置排除（.filebox/、*.filebox-part/tmp、Thumbs.db、.DS_Store、desktop.ini、~$*）+ glob
 │   ├── scanner_local.rs   # 本地密文树扫描、流式 SHA-256 指纹
@@ -318,13 +311,15 @@ crates/filebox-sync/
 │   └── engine.rs          # 扫描→规划→执行→提交基线；阶段/冲突事件回调
 └── tests/
     ├── engine_memory.rs   # 内存后端集成测试（初始同步、双向变更、冲突、半写保护、删除、忽略内部文件）
-    └── backends_http.rs   # axum 模拟 WebDAV/OpenList 服务端 CRUD 与认证测试
+    └── backends_http.rs   # axum 模拟 WebDAV/FTP/SFTP 服务端 CRUD 与认证测试
 ```
 
 ### 12.2 后端与传输要点
 
 - **WebDAV**：仅 `https://` 或回环地址/显式 `allow_insecure_http` 的 `http://`；`PROPFIND Depth: 1` 递归列举，`Depth: 0` stat；解析任意前缀命名空间的 `multistatus`（href/collection/getcontentlength/getlastmodified/getetag）。路径段通过 `url::Url::path_segments_mut` 编码并拒绝 `..`；href 解码后剥离 base + remote root。上传先 `PUT` 到同目录短临时名 `.fb-<hex>.filebox-part` 再 `MOVE`（`Destination` + `Overwrite: T`），完成后 `stat` 回读真实 etag/mtime；`MKCOL` 从 base 起逐级创建 root 与子目录（405 视为已存在）。错误映射 401/403→Auth、404→NotFound、408/409/412/423/425/429/5xx→Retryable。
-- **OpenList**：`Authorization: <token>`；递归 `POST /api/fs/list` 分页（`per_page=200`）；`/api/fs/get` 获取 `raw_url`/`sign` 下载；上传 `PUT /api/fs/put`（`File-Path` 百分号编码完整路径、流式请求体、Content-Length）；`mkdir`/`remove`/`move`/`rename` 分别对应 `/api/fs/*`。响应 `code` 401/403→Auth、404 或消息含 not found/not exist/不存在→NotFound、5xx/消息 timeout→Retryable；`hashinfo` 可解析 md5 作为 `md5:<hex>` 指纹，否则回退 size+mtime。
+- **FTP（`backend/ftp.rs`）**：`suppaftp` tokio 客户端；连接超时 30s，`USER/PASS`、`TYPE I`；递归 `MLSD`（回退 `LIST` 解析 Unix/Windows 格式），`MKD` 逐级创建、`STOR`/`RETR` 流式传输、`DELE`/`RMD`、`RNFR/RNTO`、`NOOP`；传输字节数与预期不符按 `Retryable` 处理；无 etag/hash 使用 size+mtime。
+- **SFTP（`backend/sftp.rs`）**：`russh 0.45` + `russh-sftp 2.4`；密码认证、`sftp` 子系统；`read_dir` 递归（跳过符号链接）、`metadata`、`open`/`create` 流式读写、`create_dir` 逐级创建、`remove_file`/`remove_dir`、`rename`；状态码 `NoSuchFile`→NotFound、`PermissionDenied`→Auth、`ConnectionLost/NoConnection`→Retryable。初始信任服务器主机密钥（后续可加 known_hosts 校验）。
+- **同步方向与删除控制**：`SyncDirection::{Bidirectional, UploadOnly, DownloadOnly}`；单向模式跳过冲突生成，`delete_remote_missing_local`（向上）与 `delete_local_missing_remote`（向下）默认 false，勾选后对缺失一侧执行删除（文件与目录按深度顺序）。OpenList 后端已移除。
 - 流式传输：下载流式写入临时文件并校验 Content-Length；上传使用 `ReaderStream` + `Content-Length`。所有操作不接触密钥/明文。
 
 ### 12.3 状态库与引擎
@@ -347,5 +342,5 @@ crates/filebox-sync/
 ### 12.5 前端 Sync Tab
 
 - `stores/sync.ts` 缓存各 vault 的同步目标/状态/冲突；`SyncTab` 展示目标卡片（后端/Mode 徽标、状态、上次同步、最近结果统计、运行进度条与当前路径、错误）、操作（立即同步、暂停/恢复、测试连接、编辑、删除确认、冲突列表）。
-- 添加/编辑向导：名称、后端（WebDAV/OpenList）、远端 URL、远端根目录、WebDAV 用户名、密码或 OpenList Token（编辑留空保持原凭据）、自动同步开关、启用开关、间隔秒数、排除规则、保存后立即同步。
+- 添加/编辑向导：名称、后端（WebDAV / FTP / SFTP）、远端 URL 或服务器地址+端口、远端根目录、用户名、密码（编辑留空保持原凭据）、同步方向（双向 / 仅向上 / 仅向下）与对应删除选项、自动同步开关、启用开关、间隔秒数、排除规则、保存后立即同步。
 - `bootstrap` 监听 `event.sync`（失败 toast + 刷新）与 `event.conflict`（警告 toast + 刷新）；`SyncTab` 以 1.5s 间隔刷新状态以显示进度/结果。

@@ -43,7 +43,7 @@
 - [ ] 安装目录含 `FileBox.exe`、`fileboxd.exe`、`fileboxctl.exe`；启动托盘应用自动拉起 `fileboxd`；关闭窗口最小化到托盘；再次启动聚焦已有窗口；
 - [ ] 未安装 Dokan 时挂载给出驱动缺失指引；安装 Dokan2 后可挂载盘符、读写/重命名/删除/只读挂载/卸载；
 - [ ] 创建保险箱 → 导出 `.fbkey` → 导入恢复密钥到第二目录 → 解锁；Web UI 模式可通过 `fileboxctl web-url` 打开；
-- [ ] 添加 WebDAV/OpenList 目标（或本地模拟服务）→ 保存并同步 → 远端只出现密文字节（不含明文、不含 `.filebox/vault.json`）→ 第二设备导入密钥并同步看到明文；
+- [ ] 添加 WebDAV / FTP / SFTP 目标（或本地模拟服务），验证双向及仅向上/向下方向与删除选项→ 保存并同步 → 远端只出现密文字节（不含明文、不含 `.filebox/vault.json`）→ 第二设备导入密钥并同步看到明文；
 - [ ] 卸载后 HKCU Run 项移除，`%LOCALAPPDATA%\FileBox\` 默认保留并提示。
 
 ## 5. 发布

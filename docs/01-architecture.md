@@ -30,7 +30,7 @@
 │  ┌───────────────┐    ┌─────────────────┐    ┌────────────────┐ │
 │  │ filebox-core  │    │ filebox-mount   │    │ filebox-sync   │ │
 │  │ 加密格式/仓库  │◄──►│ VFS 抽象/操作层   │    │ 同步引擎/后端   │ │
-│  │ 密钥/配置      │    │  ┌────────────┐ │    │ WebDAV/OpenList│ │
+│  │ 密钥/配置      │    │  ┌────────────┐ │    │ WebDAV/FTP/SFTP│ │
 │  └──────┬────────┘    │  │win: Dokan  │ │    └───────┬────────┘ │
 │         │             │  │unix: FUSE  │ │            │          │
 │         ▼             │  └────────────┘ │            ▼          │
@@ -48,7 +48,7 @@
 | `filebox-mount` | 平台无关 VFS 操作层（路径解析、句柄、缓存、属性、并发锁），定义 `VfsOps` | 驱动回调细节 |
 | `filebox-mount-win` | Dokan2 回调 → `VfsOps`；盘符挂载/卸载 | 核心逻辑 |
 | `filebox-mount-fuse` | fuser 回调 → `VfsOps`；挂载点/卸载 | 核心逻辑 |
-| `filebox-sync` | 扫描差异、三向决策、冲突处理、传输、状态库；`RemoteBackend` + WebDAV/OpenList | 加解密 |
+| `filebox-sync` | 扫描差异、三向决策、冲突处理、传输、状态库；`RemoteBackend` + WebDAV/FTP/SFTP | 加解密 |
 | `filebox-ipc` | IPC 消息类型（请求/响应/事件）、传输层（UDS / Named Pipe） | 业务逻辑 |
 | `filebox-web` | 内置本机 Web 服务：静态前端资源、HTTP API（映射到 daemon 能力）、WebSocket/SSE 事件、token 会话认证 | 加密算法细节 |
 | `filebox-daemon` | 生命周期编排：加载配置、打开保险箱、启动挂载、调度同步、向客户端推事件、托管 Web 服务 | 加密算法细节 |
@@ -136,7 +136,7 @@ App Write(path, offset, data)
 
 - **明文视图**中只暴露用户目录项；`.filebox/` 与 `.filebox-dir` 被 VFS 隐藏并拒绝用户读写。
 - 密文目录树与明文树一一对应，因此同步引擎只需按密文相对路径同步，不需要密钥。
-- **远端（WebDAV / OpenList）上存储的始终是加密后的密文文件与 `.filebox-dir`**，不包含明文；`.filebox/vault.json` 默认不参与同步（每台设备本地生成/导入）。
+- **远端（WebDAV / FTP / SFTP）上存储的始终是加密后的密文文件与 `.filebox-dir`**，不包含明文；`.filebox/vault.json` 默认不参与同步（每台设备本地生成/导入）。
 - 同步状态库、缓存等**不放在 vault-root 内**，位于应用数据目录，避免被同步（见 06 文档）。
 
 ## 6. 关键设计取舍

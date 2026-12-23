@@ -99,7 +99,7 @@ Tab：
    - 驱动诊断：Dokan 驱动未安装（Windows）显示安装引导；FUSE 不可用（Linux）显示 `fileboxctl doctor` 提示。
 3. **同步**：
    - 目标列表（名称、类型、远端地址、状态、上次同步摘要：上传/下载/删除/冲突/错误数）；
-   - [添加同步目标] 向导：类型（WebDAV / OpenList）→ 名称与远端根路径 → 凭据（WebDAV URL/用户名/密码；OpenList URL/token）→ 高级（自动同步、间隔、排除规则）→ [测试连接] → [保存并首次同步]；
+   - [添加同步目标] 向导：类型（WebDAV / FTP / SFTP）→ 名称与远端根路径 → 凭据（WebDAV URL/用户名/密码；FTP/SFTP 主机/端口/用户名/密码）→ 高级（自动同步、间隔、排除规则）→ [测试连接] → [保存并首次同步]；
    - 目标操作：[立即同步] [暂停/恢复] [编辑] [删除] [冲突列表]；
    - 同步进度：阶段（扫描本地/扫描远端/规划/执行 x/y）、最近完成项（仅密文相对路径或哈希前缀，可在设置关闭）。
 4. **安全**：
@@ -262,6 +262,6 @@ interface Transport {
 
 - `stores/sync.ts`：按 vault 缓存目标/状态与冲突；提供 add/update/remove/test/run/pause/resume/loadConflicts，并监听 `event.sync` / `event.conflict` 自动刷新与 toast。
 - `routes/tabs/SyncTab.tsx`：目标卡片展示后端、状态徽标、远端地址/根目录、上次同步时间、结果摘要（上传/下载/删除/冲突/错误）、运行中阶段与进度条；支持测试连接、立即同步、暂停/恢复、编辑、删除确认（可选删状态库）、冲突列表展开。
-- 添加/编辑向导：WebDAV/OpenList 切换、URL、根路径、用户名、密码/Token（编辑留空保持原凭据）、启用/自动同步/间隔/排除规则/保存后立即同步。
+- 添加/编辑向导：WebDAV/FTP/SFTP 切换、URL 或主机/端口、根路径、用户名、密码（编辑留空保持原凭据）、同步方向（双向/仅向上/仅向下）及缺失文件删除选项、启用/自动同步/间隔/排除规则/保存后立即同步。
 - HTTP 映射：`sync.targets.list/add/update/remove/test/run/pause/resume/status/conflicts.list` 对应 `/api/sync/targets*`（PATCH 请求体为 patch 对象）。
 - 测试：`SyncTab.test.tsx` 覆盖添加目标并触发首次同步、测试连接、暂停、立即同步与冲突列表；`http.test.ts` 覆盖同步路由映射；前端共 7 个测试文件、19 个用例通过。

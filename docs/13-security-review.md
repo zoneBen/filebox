@@ -26,7 +26,7 @@
 - 核心 `PlainRelPath::parse` / `validate_plaintext_name`：拒绝 `.`、`..`、`/`、NUL、空组件、`.filebox`、`.filebox-dir`、超长（>174 字节）；已有单元/属性测试。
 - 本地扫描 `scanner_local`：跳过符号链接并告警；安全相对路径校验；临时文件只写目标同目录并随机命名。
 - 同步引擎 `safe_join`：拒绝绝对路径、`..`、空组件、反斜杠与 NUL；对远端恶意路径忽略（测试 `sync_stability::malicious_remote_paths_are_ignored_without_touching_outside_root`）。
-- WebDAV/OpenList 后端拒绝 `..`/`.`/空段；URL 使用标准编码；WebDAV href 解码后剥离配置前缀，不信任服务器路径。
+- WebDAV/FTP/SFTP 后端拒绝 `..`/`.`/空段；SFTP 初始信任服务器主机密钥（无 known_hosts 校验，列为后续加固）；FTP 明文传输密码，仅建议内网或优先 SFTP；URL 使用标准编码；WebDAV href 解码后剥离配置前缀，不信任服务器路径。
 - 冲突副本文件名清洗标签字符并限制总字节数（160），避免编码后超长。
 - Linux 挂载点规范化与重复检测；Windows 保留设备名由 Windows 文件系统/VFS 平台层限制（核心允许合法的 POSIX 名称；建议用户避免 Windows 保留名）。
 

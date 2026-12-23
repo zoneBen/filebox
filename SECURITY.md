@@ -1,6 +1,6 @@
 # Security Policy & Security Model
 
-FileBox encrypts files locally and treats remote storage (WebDAV / OpenList) as untrusted ciphertext storage.
+FileBox encrypts files locally and treats remote storage (WebDAV / FTP / SFTP) as untrusted ciphertext storage.
 
 ## Reporting a Vulnerability
 
@@ -54,7 +54,7 @@ Only the latest 0.1.x release receives security fixes during the initial release
 - **Token file recovery**: anyone who can read `config/web.token` (or run `fileboxctl web-token` as an authorized user) can log in to the local Web UI; keep the `filebox` account and group membership restricted.
 - **HTTP sync**: plain HTTP is refused for non-loopback hosts unless `allow_insecure_http` is explicitly set; use HTTPS with valid certificates in production.
 - **Unprotected recovery key**: exporting `.fbkey` with protection `none` stores raw master key material in the file; the UI requires explicit risk acknowledgement, and users must protect it offline.
-- **Untrusted remote server**: a malicious WebDAV/OpenList server can delete/corrupt/rollback ciphertext causing availability loss or conflicts; content confidentiality and integrity remain protected by authenticated encryption, but no remote consistency guarantees are assumed.
+- **Untrusted remote server**: a malicious WebDAV/FTP/SFTP server can delete/corrupt/rollback ciphertext causing availability loss or conflicts; content confidentiality and integrity remain protected by authenticated encryption, but no remote consistency guarantees are assumed.
 - **Mount driver**: FUSE/Dokan run with their normal kernel/user-mode trust assumptions; a compromised local process running as the same user can access mounted plaintext.
 
 ## Dependency & Release Security

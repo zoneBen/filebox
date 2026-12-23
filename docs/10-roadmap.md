@@ -82,14 +82,14 @@
 
 验收：Linux 仅安装包（daemon + CLI）后，浏览器可完成创建/解锁/挂载/同步/密钥导出；Windows Tauri 仍复用同一前端工作。
 
-## M5 自动双向同步（WebDAV / OpenList）
+## M5 自动双向同步（WebDAV / FTP / SFTP）
 
 **目标**：密文目录自动双向同步闭环。
 
 任务：
 
 1. `filebox-sync`：`state` SQLite schema、`scanner_local`/`scanner_remote`、`diff` 决策、`conflict`、`transfer`（临时文件 + 原子移动/大小保护）、`engine`。
-2. 后端：`webdav.rs`（PROPFIND/PUT/MOVE/GET/DELETE/MKCOL）、`openlist.rs`（REST API + 回退说明）、`memory.rs`。
+2. 后端：`webdav.rs`（PROPFIND/PUT/MOVE/GET/DELETE/MKCOL）、`ftp.rs`、`sftp.rs`、`memory.rs`。（OpenList 已移除，使用 WebDAV/FTP/SFTP）
 3. `scheduler`：触发源（事件防抖、定时、手动、退避）、互斥与排队、全局并发限制。
 4. daemon：sync manager + RPC 方法 + 事件；凭据入 keyring。
 5. GUI：同步 Tab、添加目标向导、连接测试、进度、冲突列表与通知。
