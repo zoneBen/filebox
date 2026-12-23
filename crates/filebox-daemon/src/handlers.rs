@@ -545,6 +545,7 @@ fn handle_mount_candidates(
             .ok_or_else(|| DaemonError::business("NOT_FOUND", "vault not found"))?;
         record.last_mount_point.clone()
     };
+    #[cfg(windows)]
     let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
     let mut candidates: Vec<String> = Vec::new();
     if let Some(saved) = saved
