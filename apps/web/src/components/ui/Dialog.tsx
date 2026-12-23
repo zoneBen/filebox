@@ -15,6 +15,8 @@ export function Dialog({ open, title, onClose, children, footer, wide = false }:
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previouslyFocused = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
   useEffect(() => {
     if (!open) {
@@ -23,15 +25,18 @@ export function Dialog({ open, title, onClose, children, footer, wide = false }:
     previouslyFocused.current = document.activeElement as HTMLElement | null;
     const node = dialogRef.current;
     if (node) {
-      const focusable = node.querySelector<HTMLElement>(
-        "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex='-1'])",
-      );
+      const focusableSelector =
+        "input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex='-1'])";
+      const body = node.querySelector<HTMLElement>(".dialog-body");
+      const focusable =
+        body?.querySelector<HTMLElement>(focusableSelector) ??
+        node.querySelector<HTMLElement>(focusableSelector);
       (focusable ?? node).focus();
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) {
@@ -61,7 +66,9 @@ export function Dialog({ open, title, onClose, children, footer, wide = false }:
       document.removeEventListener("keydown", handleKeyDown);
       previouslyFocused.current?.focus?.();
     };
-  }, [open, onClose]);
+  // Only react to open/close transitions. Parent re-renders (polling, language
+  // changes, etc.) pass a fresh onClose callback and must not steal focus.
+  }, [open]);
 
   if (!open) {
     return null;

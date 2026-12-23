@@ -23,6 +23,7 @@ interface TargetFormState {
   name: string;
   backend: BackendKind;
   url: string;
+  allowInsecureHttp: boolean;
   host: string;
   port: string;
   root: string;
@@ -47,6 +48,7 @@ function formForTarget(target?: SyncTargetInfo | null): TargetFormState {
     name: target?.name ?? "",
     backend,
     url: typeof config.url === "string" ? config.url : "",
+    allowInsecureHttp: config.allow_insecure_http === true,
     host: typeof config.host === "string" ? config.host : "",
     port:
       config.port !== undefined && config.port !== null
@@ -79,6 +81,15 @@ function targetServer(target: SyncTargetInfo): string {
     return `${target.backend}://${config.host}${port}`;
   }
   return "";
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^http:\/\//i.test(value.trim());
+}
+
+function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  return host === "localhost" || host === "::1" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
 function parseExclude(text: string): string[] {
@@ -127,6 +138,22 @@ function TargetWizard({
     if (!name) return setError(t("fields.nameRequired"));
     if (form.backend === "webdav") {
       if (!url) return setError(t("fields.urlRequired"));
+      let parsedUrl: URL;
+      try {
+        parsedUrl = new URL(url);
+      } catch {
+        return setError(t("fields.urlInvalid"));
+      }
+      if (parsedUrl.protocol !== "https:" && parsedUrl.protocol !== "http:") {
+        return setError(t("fields.urlInvalid"));
+      }
+      if (
+        parsedUrl.protocol === "http:" &&
+        !form.allowInsecureHttp &&
+        !isLoopbackHost(parsedUrl.hostname)
+      ) {
+        return setError(t("fields.httpsRequired"));
+      }
     } else {
       if (!host) return setError(t("fields.hostRequired"));
       if (!Number.isFinite(port) || port <= 0 || port > 65535) {
@@ -151,7 +178,11 @@ function TargetWizard({
     const existingConfig = (target?.config as Record<string, unknown>) ?? {};
     let config: Record<string, unknown>;
     if (form.backend === "webdav") {
-      config = { ...existingConfig, url };
+      config = {
+        ...existingConfig,
+        url,
+        allow_insecure_http: form.allowInsecureHttp,
+      };
       if (username) config.username = username;
       else delete config.username;
       delete config.host;
@@ -217,7 +248,15 @@ function TargetWizard({
       onClose();
     } catch (err) {
       const apiError = toApiError(err);
-      setError(errorText(apiError.kind, apiError.message));
+      const localized = errorText(apiError.kind, apiError.message);
+      const detail = apiError.message.trim();
+      const showDetail =
+        (apiError.kind === "INVALID_PARAMS" ||
+          apiError.kind === "INVALID_ARGUMENT" ||
+          apiError.kind === "SYNC_CONFIG_ERROR") &&
+        detail.length > 0 &&
+        !localized.includes(detail);
+      setError(showDetail ? `${localized} (${detail})` : localized);
     } finally {
       setSaving(false);
     }
@@ -265,7 +304,23 @@ function TargetWizard({
                 id="sync-url"
                 className="input"
                 value={form.url}
-                onChange={(event) => update("url", event.target.value)}
+                onChange={(event) => {
+                  const url = event.target.value;
+                  setForm((current) => {
+                    const wasHttp = isHttpUrl(current.url);
+                    const isHttp = isHttpUrl(url);
+                    return {
+                      ...current,
+                      url,
+                      allowInsecureHttp:
+                        isHttp && !wasHttp
+                          ? true
+                          : !isHttp && wasHttp
+                            ? false
+                            : current.allowInsecureHttp,
+                    };
+                  });
+                }}
                 placeholder="https://nas.example.com/dav"
               />
             </Field>
@@ -364,6 +419,16 @@ function TargetWizard({
             />
           </Field>
         </div>
+        {form.backend === "webdav" ? (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.allowInsecureHttp}
+              onChange={(event) => update("allowInsecureHttp", event.target.checked)}
+            />
+            <span>{t("sync.fields.allowInsecureHttp")}</span>
+          </label>
+        ) : null}
         <Field label={t("sync.fields.exclude")} htmlFor="sync-exclude" hint={t("sync.fields.excludeHint")}>
           <textarea
             id="sync-exclude"

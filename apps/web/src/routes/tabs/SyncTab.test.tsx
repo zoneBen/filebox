@@ -218,6 +218,66 @@ describe("SyncTab", () => {
     });
   });
 
+  it("allows plain HTTP WebDAV URLs by enabling allow_insecure_http", async () => {
+    const { transport, calls } = createSyncFake();
+    setTransport(transport);
+    const user = userEvent.setup();
+    render(
+      <I18nProvider>
+        <SyncTab vault={vault} />
+      </I18nProvider>,
+    );
+    expect(await screen.findByText("No sync target configured")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Add sync target" }));
+    await user.type(screen.getByLabelText("Name"), "NAS HTTP");
+    await user.type(screen.getByLabelText("Remote URL"), "http://nas.example.com:300/dav");
+    expect(
+      screen.getByLabelText("Allow plain HTTP connection (insecure; trusted networks only)"),
+    ).toBeChecked();
+    await user.type(screen.getByLabelText("Username"), "alice");
+    await user.type(screen.getByLabelText("Password"), "secret-pass");
+    await user.click(screen.getByRole("button", { name: "Save & sync" }));
+
+    expect(await screen.findByText("NAS HTTP")).toBeInTheDocument();
+    const addCall = calls.find((call) => call.method === "sync.target.add");
+    expect(addCall?.params).toMatchObject({
+      backend: "webdav",
+      config: {
+        url: "http://nas.example.com:300/dav",
+        username: "alice",
+        allow_insecure_http: true,
+      },
+    });
+  });
+
+  it("asks for the insecure HTTP option when it is unchecked", async () => {
+    const { transport, calls } = createSyncFake();
+    setTransport(transport);
+    const user = userEvent.setup();
+    render(
+      <I18nProvider>
+        <SyncTab vault={vault} />
+      </I18nProvider>,
+    );
+    await screen.findByText("No sync target configured");
+    await user.click(screen.getByRole("button", { name: "Add sync target" }));
+    await user.type(screen.getByLabelText("Name"), "NAS HTTP");
+    await user.type(screen.getByLabelText("Remote URL"), "http://nas.example.com:300/dav");
+    await user.click(
+      screen.getByLabelText("Allow plain HTTP connection (insecure; trusted networks only)"),
+    );
+    await user.type(screen.getByLabelText("Username"), "alice");
+    await user.type(screen.getByLabelText("Password"), "secret-pass");
+    await user.click(screen.getByRole("button", { name: "Save & sync" }));
+
+    expect(
+      await screen.findByText(
+        'Plain http:// for non-loopback hosts requires "Allow plain HTTP connection"',
+      ),
+    ).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "sync.target.add")).toBe(false);
+  });
+
   it("tests connection, runs, pauses and shows conflicts for an existing target", async () => {
     const target: SyncTargetInfo = {
       id: "sync-1",
