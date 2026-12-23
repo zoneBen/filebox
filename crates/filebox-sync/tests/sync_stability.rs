@@ -9,7 +9,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use filebox_sync::{
     Capabilities, EngineConfig, EntryKind, ExcludeRules, MemoryBackend, RemoteBackend, RemoteEntry,
-    SyncEngine, SyncError, SyncResult, SyncStore,
+    SyncEngine, SyncError, SyncResult, SyncStore, REMOTE_INDEX_PATH,
 };
 use tempfile::TempDir;
 
@@ -119,7 +119,7 @@ async fn randomized_non_conflicting_operations_converge() {
         let remote: BTreeMap<String, Vec<u8>> = backend
             .files()
             .into_iter()
-            .filter(|(path, _)| !path.ends_with(".filebox-tmp"))
+            .filter(|(path, _)| path != REMOTE_INDEX_PATH && !path.ends_with(".filebox-tmp"))
             .collect();
         assert_eq!(local, remote, "round {round} diverged");
     }

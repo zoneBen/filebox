@@ -25,8 +25,9 @@ impl ExcludeRules {
             return false;
         }
         let components: Vec<&str> = path.split('/').collect();
-        // Vault configuration directory is never synced.
-        if components.contains(&".filebox") {
+        // Vault configuration directory and the reserved remote sync index
+        // are never synced.
+        if components.contains(&".filebox") || path == ".filebox-index.json" {
             return true;
         }
         // Temporary transfer artifacts are never synced.
@@ -113,6 +114,7 @@ mod tests {
         assert!(rules.is_excluded("a/cache/b/c", false));
         assert!(!rules.is_excluded("dir/normal.dat", false));
         assert!(!rules.is_excluded("dir/.filebox-dir", false));
+        assert!(rules.is_excluded(".filebox-index.json", false));
     }
 
     #[test]

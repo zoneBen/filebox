@@ -147,7 +147,7 @@ WebDAV 地址例如 `https://nas.example.com/dav`（远端需 HTTPS；明文 HTT
 - **每日上传配额**：目标可设置每日上传流量上限（例如 2 GB）；达到上限后，超出的上传操作记为延后（`deferred`）并保留在待办中，下载/删除不受影响，次日 UTC 0 点配额清零后自动继续上传；目标卡片会显示“今日上传：已用 / 上限”和延后提示。
 - **冲突**：双方修改同一文件时保留本地原文件，并把远端版本另存为 `<name>.conflict-<target>-<YYYYMMDD-HHMMSS>[-n][.ext]`（本地与远端各一份，均为密文）；修改 vs 删除时优先保留有数据的一方并记录冲突。在“查看冲突”中可看到冲突路径与保留方向。冲突副本不会自动清理，请人工核对后删除多余版本。
 
-共享账户存储在 `config/sync_accounts.json`，目标配置在 `config/sync_targets.json`，同步基线/冲突记录/每日配额计数在 `data/sync/<vault_id>/<target_id>.db`；账户凭据当前保存在 `data/credentials.json`（0600，见安全限制）。旧版本中内联在目标里的配置和凭据会在首次启动时自动迁移为共享账户。
+共享账户存储在 `config/sync_accounts.json`，目标配置在 `config/sync_targets.json`，同步基线/冲突记录/每日配额计数在 `data/sync/<vault_id>/<target_id>.db`（仅本机保存，不同步到云端）；账户凭据当前保存在 `data/credentials.json`（0600，见安全限制）。旧版本中内联在目标里的配置和凭据会在首次启动时自动迁移为共享账户。远端同步根目录会额外保存一个隐藏的 `.filebox-index.json` 索引文件（仅密文相对路径与文件元数据，用于单向同步加速，下载同步优先读取它，损坏/缺失自动回退完整扫描），请勿手动编辑或删除。
 
 ### 5.5 多设备使用建议
 

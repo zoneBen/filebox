@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use async_trait::async_trait;
 use filebox_sync::{
     Capabilities, EngineConfig, EngineEvent, ExcludeRules, MemoryBackend, RemoteBackend,
-    RemoteEntry, SyncDirection, SyncEngine, SyncObserver, SyncResult, SyncStore,
+    RemoteEntry, SyncDirection, SyncEngine, SyncObserver, SyncResult, SyncStore, REMOTE_INDEX_PATH,
 };
 use tempfile::TempDir;
 
@@ -15,6 +15,7 @@ use tempfile::TempDir;
 struct NoHashBackend {
     inner: Arc<MemoryBackend>,
     uploads: AtomicUsize,
+    list_calls: AtomicUsize,
 }
 
 impl NoHashBackend {
@@ -22,11 +23,16 @@ impl NoHashBackend {
         Self {
             inner,
             uploads: AtomicUsize::new(0),
+            list_calls: AtomicUsize::new(0),
         }
     }
 
     fn uploads(&self) -> usize {
         self.uploads.load(Ordering::SeqCst)
+    }
+
+    fn list_calls(&self) -> usize {
+        self.list_calls.load(Ordering::SeqCst)
     }
 }
 
@@ -45,6 +51,7 @@ impl RemoteBackend for NoHashBackend {
     }
 
     async fn list_all(&self, root: &str) -> SyncResult<Vec<RemoteEntry>> {
+        self.list_calls.fetch_add(1, Ordering::SeqCst);
         let mut entries = self.inner.list_all(root).await?;
         for entry in &mut entries {
             entry.hash = None;
@@ -66,7 +73,9 @@ impl RemoteBackend for NoHashBackend {
 
     async fn upload(&self, path: &str, src: &Path, size: u64) -> SyncResult<RemoteEntry> {
         let mut entry = self.inner.upload(path, src, size).await?;
-        self.uploads.fetch_add(1, Ordering::SeqCst);
+        if path != REMOTE_INDEX_PATH {
+            self.uploads.fetch_add(1, Ordering::SeqCst);
+        }
         entry.hash = None;
         Ok(entry)
     }
@@ -523,6 +532,8 @@ async fn upload_only_does_not_reupload_unchanged_files_with_sqlite_baseline() {
     assert_eq!(first.uploaded_bytes, 10);
     assert_eq!(first.quota_used_bytes, 10);
     assert_eq!(backend.uploads(), 1);
+    assert_eq!(backend.list_calls(), 1);
+    assert!(h.backend.contains(REMOTE_INDEX_PATH));
 
     // Re-open the SQLite state DB as a fresh engine (also covers daemon
     // restart): the persisted baseline must prevent a duplicate upload.
@@ -535,5 +546,84 @@ async fn upload_only_does_not_reupload_unchanged_files_with_sqlite_baseline() {
     assert_eq!(second.uploaded_bytes, 0);
     assert_eq!(second.quota_used_bytes, 10);
     assert_eq!(backend.uploads(), 1);
+    assert_eq!(
+        backend.list_calls(),
+        1,
+        "remote index should avoid full listing"
+    );
     assert!(h.store.load_base().unwrap().contains_key("a.bin"));
+
+    // A local change is uploaded once, updates the index without a full
+    // remote listing, and the following round is a no-op again.
+    h.write("a.bin", b"changed-content");
+    let store = Arc::new(SyncStore::open(&h.db_path).unwrap());
+    let engine = SyncEngine::new(make_config(), backend.clone(), store);
+    let third = engine.run_once(None).await.unwrap();
+    assert_eq!(third.uploaded, 1);
+    assert_eq!(third.uploaded_bytes, 15);
+    assert_eq!(backend.uploads(), 2);
+    assert_eq!(backend.list_calls(), 1);
+    let fourth = engine.run_once(None).await.unwrap();
+    assert_eq!(fourth.uploaded, 0);
+    assert_eq!(fourth.uploaded_bytes, 0);
+    assert_eq!(backend.uploads(), 2);
+    assert_eq!(backend.list_calls(), 1);
+    assert_eq!(h.backend.get_file("a.bin").unwrap(), b"changed-content");
+}
+
+#[tokio::test]
+async fn download_only_uses_remote_index_without_listing_remote() {
+    let h = Harness::new();
+    let backend = Arc::new(NoHashBackend::new(h.backend.clone()));
+    h.backend.put_file("a.bin", b"aaa");
+    h.backend.put_file("b.bin", b"bbb");
+    let entries = vec![
+        RemoteEntry {
+            path: "a.bin".into(),
+            kind: filebox_sync::EntryKind::File,
+            size: 3,
+            mtime_ms: Some(100),
+            etag: Some("e-a".into()),
+            hash: None,
+        },
+        RemoteEntry {
+            path: "b.bin".into(),
+            kind: filebox_sync::EntryKind::File,
+            size: 3,
+            mtime_ms: Some(100),
+            etag: Some("e-b".into()),
+            hash: None,
+        },
+    ];
+    filebox_sync::index::store(backend.as_ref(), entries)
+        .await
+        .unwrap();
+    let make_config = || EngineConfig {
+        vault_id: "vault-1".to_string(),
+        vault_root: h.root.clone(),
+        target_id: "target-1".to_string(),
+        target_name: "Test NAS".to_string(),
+        remote_root: "/backup".to_string(),
+        exclude: ExcludeRules::new(vec![]),
+        direction: SyncDirection::DownloadOnly,
+        delete_remote_missing_local: false,
+        delete_local_missing_remote: false,
+        retries: 2,
+        retry_base_delay: Duration::from_millis(1),
+        daily_upload_limit_bytes: 0,
+    };
+
+    let store = Arc::new(SyncStore::open(&h.db_path).unwrap());
+    let engine = SyncEngine::new(make_config(), backend.clone(), store);
+    let first = engine.run_once(None).await.unwrap();
+    assert_eq!(first.errors, 0);
+    assert_eq!(first.downloaded, 2);
+    assert_eq!(backend.list_calls(), 0);
+    assert_eq!(h.read("a.bin"), b"aaa");
+    assert_eq!(h.read("b.bin"), b"bbb");
+
+    let second = engine.run_once(None).await.unwrap();
+    assert_eq!(second.downloaded, 0);
+    assert_eq!(second.uploaded, 0);
+    assert_eq!(backend.list_calls(), 0);
 }

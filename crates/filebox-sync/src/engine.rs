@@ -13,6 +13,7 @@ use crate::conflict::compact_timestamp;
 use crate::diff::{plan_sync_with_options, PlanOptions, SyncDirection, SyncOp};
 use crate::error::{SyncError, SyncResult};
 use crate::exclude::ExcludeRules;
+use crate::index::{self, is_remote_index_path};
 use crate::scanner_local::{hash_file, scan_local, LocalEntry};
 use crate::state::{BaseEntry, SyncStore};
 use crate::transfer::{
@@ -256,6 +257,7 @@ impl SyncEngine {
             &self.config.remote_root,
         )?;
 
+        let base = self.store.load_base()?;
         emit(
             observer,
             EngineEvent::Phase {
@@ -263,21 +265,37 @@ impl SyncEngine {
                 progress: None,
             },
         );
-        let remote_entries = match self.backend.list_all("").await {
-            Ok(entries) => entries,
-            Err(SyncError::NotFound(_)) => {
-                retry_async(self.config.retries, self.config.retry_base_delay, || {
-                    self.backend.mkdir("")
-                })
-                .await?;
-                Vec::new()
-            }
-            Err(err) => return Err(err),
+        let use_remote_index = matches!(
+            self.config.direction,
+            SyncDirection::UploadOnly | SyncDirection::DownloadOnly
+        );
+        let indexed = if use_remote_index {
+            index::load(self.backend.as_ref()).await
+        } else {
+            None
+        };
+        let used_index = indexed.is_some();
+        let remote_entries = match indexed {
+            Some(entries) => entries,
+            None => match self.backend.list_all("").await {
+                Ok(entries) => entries,
+                Err(SyncError::NotFound(_)) => {
+                    retry_async(self.config.retries, self.config.retry_base_delay, || {
+                        self.backend.mkdir("")
+                    })
+                    .await?;
+                    Vec::new()
+                }
+                Err(err) => return Err(err),
+            },
         };
         self.cleanup_stale_remote_temps(&remote_entries).await;
         let mut remote_map: BTreeMap<String, RemoteEntry> = BTreeMap::new();
         for entry in remote_entries {
-            if entry.path.is_empty() || !is_safe_rel(&entry.path) {
+            if entry.path.is_empty()
+                || !is_safe_rel(&entry.path)
+                || is_remote_index_path(&entry.path)
+            {
                 continue;
             }
             let is_dir = entry.kind == EntryKind::Dir;
@@ -285,6 +303,30 @@ impl SyncEngine {
                 continue;
             }
             remote_map.insert(entry.path.clone(), entry);
+        }
+        // A cached index must never make us delete a local file that still
+        // exists remotely because the index was stale/missing an entry.
+        // In download-only mode with deletion enabled, confirm entries that
+        // are in our baseline but absent from the index before planning.
+        if used_index
+            && self.config.direction == SyncDirection::DownloadOnly
+            && self.config.delete_local_missing_remote
+        {
+            for path in base.keys() {
+                if remote_map.contains_key(path) || !is_safe_rel(path) || is_remote_index_path(path)
+                {
+                    continue;
+                }
+                if let Some(entry) = self.backend.stat(path).await? {
+                    let is_dir = entry.kind == EntryKind::Dir;
+                    if !is_safe_rel(&entry.path)
+                        || self.config.exclude.is_excluded(&entry.path, is_dir)
+                    {
+                        continue;
+                    }
+                    remote_map.insert(entry.path.clone(), entry);
+                }
+            }
         }
         let scanned_remote = remote_map.len();
 
@@ -295,7 +337,6 @@ impl SyncEngine {
                 progress: None,
             },
         );
-        let base = self.store.load_base()?;
         let timestamp = compact_timestamp();
         let plan = plan_sync_with_options(
             &local_map,
@@ -414,6 +455,27 @@ impl SyncEngine {
         }
         for path in &plan.base_stale {
             self.store.remove_base(path)?;
+        }
+        let should_store_index = matches!(
+            self.config.direction,
+            SyncDirection::UploadOnly | SyncDirection::Bidirectional
+        ) && summary.errors == 0
+            && summary.deferred == 0
+            && !abort_round
+            && (plan.ops.iter().any(op_mutates_remote)
+                || (self.config.direction == SyncDirection::UploadOnly && !used_index));
+        if should_store_index {
+            let base_now = self.store.load_base()?;
+            let final_remote = apply_remote_plan(&remote_map, &plan.ops, &base_now);
+            if let Err(err) =
+                index::store(self.backend.as_ref(), final_remote.into_values().collect()).await
+            {
+                tracing::warn!(
+                    target_id = %self.config.target_id,
+                    error = %err,
+                    "failed to update remote sync index (best effort)"
+                );
+            }
         }
         summary.finished_at = now_rfc3339();
         self.store.set_last_sync_at(&summary.finished_at)?;
@@ -729,6 +791,92 @@ impl SyncEngine {
             hash: Some(hash),
         })
     }
+}
+
+fn op_mutates_remote(op: &SyncOp) -> bool {
+    matches!(
+        op,
+        SyncOp::MkDirRemote { .. }
+            | SyncOp::Upload { .. }
+            | SyncOp::DeleteRemoteFile { .. }
+            | SyncOp::DeleteRemoteDir { .. }
+            | SyncOp::Conflict { .. }
+            | SyncOp::KeepLocalUpload { .. }
+    )
+}
+
+fn remote_entry_from_base(path: &str, entry: &BaseEntry) -> RemoteEntry {
+    if entry.is_dir {
+        RemoteEntry {
+            path: path.to_string(),
+            kind: EntryKind::Dir,
+            size: 0,
+            mtime_ms: entry.remote_mtime,
+            etag: entry.remote_etag.clone(),
+            hash: None,
+        }
+    } else {
+        RemoteEntry {
+            path: path.to_string(),
+            kind: EntryKind::File,
+            size: entry.remote_size.or(entry.local_size).unwrap_or(0),
+            mtime_ms: entry.remote_mtime,
+            etag: entry.remote_etag.clone(),
+            hash: None,
+        }
+    }
+}
+
+/// Apply a successfully executed plan to a copy of the remote entry map so
+/// the remote index reflects the new state without an extra remote listing.
+fn apply_remote_plan(
+    initial: &BTreeMap<String, RemoteEntry>,
+    ops: &[SyncOp],
+    base: &BTreeMap<String, BaseEntry>,
+) -> BTreeMap<String, RemoteEntry> {
+    let mut map = initial.clone();
+    for op in ops {
+        match op {
+            SyncOp::MkDirRemote { path } => {
+                map.insert(
+                    path.clone(),
+                    RemoteEntry {
+                        path: path.clone(),
+                        kind: EntryKind::Dir,
+                        size: 0,
+                        mtime_ms: None,
+                        etag: None,
+                        hash: None,
+                    },
+                );
+            }
+            SyncOp::Upload { path } | SyncOp::KeepLocalUpload { path } => {
+                if let Some(entry) = base.get(path) {
+                    map.insert(path.clone(), remote_entry_from_base(path, entry));
+                }
+            }
+            SyncOp::Conflict {
+                path,
+                conflict_path,
+            } => {
+                for target in [path, conflict_path] {
+                    if let Some(entry) = base.get(target) {
+                        map.insert(target.clone(), remote_entry_from_base(target, entry));
+                    }
+                }
+            }
+            SyncOp::DeleteRemoteFile { path } => {
+                map.remove(path);
+            }
+            SyncOp::DeleteRemoteDir { path } => {
+                let prefix = format!("{path}/");
+                map.remove(path);
+                map.retain(|key, _| !key.starts_with(&prefix));
+            }
+            _ => {}
+        }
+    }
+    map
 }
 
 fn op_aux(op: &SyncOp) -> Option<String> {

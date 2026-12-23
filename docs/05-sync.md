@@ -345,6 +345,7 @@ crates/filebox-sync/
 - **传输重试与失败续传**：单操作使用指数退避（默认 5 次重试，500ms 起，仅 `Retryable` 错误），失败写入 `pending_ops`（`state='failed'` + `last_error` + `attempts`）且不推进基线，下轮按实际状态重新比对自动续传。worker 在整轮失败（含部分操作失败 `errors>0`）后按 15s、30s…上限 15min 的指数退避自动重试并更新 `next_planned_at`；认证/配置错误同样退避重试，成功后清零失败计数。部分失败时状态置为 `error` 并保留最近结果，界面可在修复网络后看到错误并在下次重试自动恢复。
 - **每日上传配额**：目标选项 `daily_upload_limit_bytes`（0 表示不限，界面支持 MB/GB 输入）按 UTC 日统计**成功上传的密文字节**（含冲突副本上传），计数持久化在目标状态库 `meta`（`quota_day` / `quota_used_bytes`）。执行上传前按操作所需总字节预检；超出剩余配额的操作记为 `pending_ops.state='deferred'` 并写入原因，不计错误、不推进基线，其它下载/删除操作照常执行；次日 UTC 0 点计数自动归零后重新同步。worker 遇到 `deferred>0` 时把下次运行安排在 UTC 午夜后（+5s）。`SyncSummary` 新增 `deferred`/`uploaded_bytes`/`quota_used_bytes`，界面显示今日上传量、延后上传数量与提示。
 - **前端**：Sync Tab 新增共享账户面板（新增/编辑/删除/测试连接，显示被多少目标使用）；添加/编辑目标向导先选择已有账户（或内联新建账户），其余字段为挂载级参数，并新增每日上传配额输入（MB/GB，0 为不限）；目标卡片显示账户名、今日上传量与延后提示。
+- **远端索引（`.filebox-index.json`）**：远端同步根目录下维护一个保留的索引快照（JSON，`version=1`，条目为远端密文相对路径/类型/大小/mtime/etag，不含明文或凭据；扫描与上传均排除该文件，不会作为保险箱文件同步）。单向同步（UploadOnly / DownloadOnly）优先读取该单文件构建远端视图，避免每轮递归 `PROPFIND`/`LIST`；索引缺失、损坏、版本不识别或超大（>64 MiB）时自动回退完整远端扫描。上传/删除/冲突/建目录成功后，单向或双向轮次会尽量刷新索引（失败仅告警，不使同步轮次失败）；DownloadOnly 不写远端。为防止陈旧索引误删本地，DownloadOnly 且开启 `delete_local_missing_remote` 时，对基线中缺失于索引的路径先用 `stat` 向远端确认后再决定删除。本地 SQLite 状态库仍按设备独立，不随文件同步，保存基线、失败 `pending_ops` 与配额延后记录。
 
 ### 12.5 前端 Sync Tab
 
