@@ -1803,7 +1803,13 @@ async fn worker_loop(
             };
             if let Some(delay) = retry_delay {
                 if enabled && auto_sync && !paused {
-                    retry_at = Some(Instant::now() + delay);
+                    let at = Instant::now() + delay;
+                    retry_at = Some(at);
+                    // A failed round or quota deferral waits for its backoff /
+                    // quota reset instead of firing again on the shorter timer.
+                    if interval_secs > 0 {
+                        next_interval = Some(at);
+                    }
                     status
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
