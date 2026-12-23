@@ -592,7 +592,14 @@ fn plan_upload(
         let remote_file = remote.get(path).filter(|e| e.kind == EntryKind::File);
         match (local_file, remote_file) {
             (Some(l), Some(r)) => {
-                if content_equal(l, r) {
+                // Remote backends may not expose content hashes (e.g. WebDAV);
+                // fall back to the SQLite baseline so unchanged files are not
+                // re-uploaded on every sync round.
+                let unchanged = base
+                    .get(path)
+                    .filter(|entry| !entry.is_dir)
+                    .is_some_and(|entry| !local_changed(l, entry) && !remote_changed(r, entry));
+                if content_equal(l, r) || unchanged {
                     plan.base_refresh.push(pair_base(l, r, synced_at));
                 } else {
                     plan.ops.push(SyncOp::Upload { path: path.clone() });
@@ -684,7 +691,14 @@ fn plan_download(
         let remote_file = remote.get(path).filter(|e| e.kind == EntryKind::File);
         match (local_file, remote_file) {
             (Some(l), Some(r)) => {
-                if content_equal(l, r) {
+                // See plan_upload: without a remote content hash, use the
+                // persisted baseline to avoid downloading the same file on
+                // every scheduled round.
+                let unchanged = base
+                    .get(path)
+                    .filter(|entry| !entry.is_dir)
+                    .is_some_and(|entry| !local_changed(l, entry) && !remote_changed(r, entry));
+                if content_equal(l, r) || unchanged {
                     plan.base_refresh.push(pair_base(l, r, synced_at));
                 } else {
                     plan.ops.push(SyncOp::Download { path: path.clone() });
@@ -1117,6 +1131,86 @@ mod tests {
                     path: "local-only.txt".into()
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn one_way_modes_use_baseline_when_remote_has_no_hash() {
+        let mut remote_up = remote_file("a.txt", "same", "e1");
+        remote_up.hash = None;
+        let (local, remote, base) = maps(
+            vec![local_file("a.txt", "same")],
+            vec![remote_up],
+            vec![base_file("a.txt", "same", "e1")],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::UploadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: false,
+            },
+        );
+        assert!(
+            plan.ops.is_empty(),
+            "unchanged file must not be re-uploaded"
+        );
+        assert_eq!(plan.base_refresh.len(), 1);
+
+        let mut remote_down = remote_file("b.txt", "same", "e2");
+        remote_down.hash = None;
+        let (local, remote, base) = maps(
+            vec![local_file("b.txt", "same")],
+            vec![remote_down],
+            vec![base_file("b.txt", "same", "e2")],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::DownloadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: false,
+            },
+        );
+        assert!(
+            plan.ops.is_empty(),
+            "unchanged file must not be re-downloaded"
+        );
+        assert_eq!(plan.base_refresh.len(), 1);
+
+        // A remote edit in upload-only mode must still be overwritten by local.
+        let mut remote_changed = remote_file("b.txt", "remote edit", "e3");
+        remote_changed.hash = None;
+        let (local, remote, base) = maps(
+            vec![local_file("b.txt", "same")],
+            vec![remote_changed],
+            vec![base_file("b.txt", "same", "e2")],
+        );
+        let plan = plan_sync_with_options(
+            &local,
+            &remote,
+            &base,
+            "nas",
+            "T",
+            &PlanOptions {
+                direction: SyncDirection::UploadOnly,
+                delete_remote_missing_local: false,
+                delete_local_missing_remote: false,
+            },
+        );
+        assert_eq!(
+            plan.ops,
+            vec![SyncOp::Upload {
+                path: "b.txt".into()
+            }]
         );
     }
 

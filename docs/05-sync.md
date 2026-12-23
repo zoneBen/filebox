@@ -319,7 +319,7 @@ crates/filebox-sync/
 - **WebDAV**：仅 `https://` 或回环地址/显式 `allow_insecure_http` 的 `http://`；`PROPFIND Depth: 1` 递归列举，`Depth: 0` stat；解析任意前缀命名空间的 `multistatus`（href/collection/getcontentlength/getlastmodified/getetag）。路径段通过 `url::Url::path_segments_mut` 编码并拒绝 `..`；href 解码后剥离 base + remote root。上传先 `PUT` 到同目录短临时名 `.fb-<hex>.filebox-part` 再 `MOVE`（`Destination` + `Overwrite: T`），完成后 `stat` 回读真实 etag/mtime；`MKCOL` 从 base 起逐级创建 root 与子目录（405 视为已存在）。错误映射 401/403→Auth、404→NotFound、408/409/412/423/425/429/5xx→Retryable。
 - **FTP（`backend/ftp.rs`）**：`suppaftp` tokio 客户端；连接超时 30s，`USER/PASS`、`TYPE I`；递归 `MLSD`（回退 `LIST` 解析 Unix/Windows 格式），`MKD` 逐级创建、`STOR`/`RETR` 流式传输、`DELE`/`RMD`、`RNFR/RNTO`、`NOOP`；传输字节数与预期不符按 `Retryable` 处理；无 etag/hash 使用 size+mtime。
 - **SFTP（`backend/sftp.rs`）**：`russh 0.45` + `russh-sftp 2.4`；密码认证、`sftp` 子系统；`read_dir` 递归（跳过符号链接）、`metadata`、`open`/`create` 流式读写、`create_dir` 逐级创建、`remove_file`/`remove_dir`、`rename`；状态码 `NoSuchFile`→NotFound、`PermissionDenied`→Auth、`ConnectionLost/NoConnection`→Retryable。初始信任服务器主机密钥（后续可加 known_hosts 校验）。
-- **同步方向与删除控制**：`SyncDirection::{Bidirectional, UploadOnly, DownloadOnly}`；单向模式跳过冲突生成，`delete_remote_missing_local`（向上）与 `delete_local_missing_remote`（向下）默认 false，勾选后对缺失一侧执行删除（文件与目录按深度顺序）。OpenList 后端已移除。
+- **同步方向与删除控制**：`SyncDirection::{Bidirectional, UploadOnly, DownloadOnly}`；单向模式跳过冲突生成，`delete_remote_missing_local`（向上）与 `delete_local_missing_remote`（向下）默认 false，勾选后对缺失一侧执行删除（文件与目录按深度顺序）。OpenList 后端已移除。单向模式在远端无内容哈希（WebDAV/FTP/SFTP）时以每个目标 SQLite 基线判断：本地与远端相对基线均未变化则只刷新基线、不重复传输；本地变化按源端覆盖，目标端变化按源端重新上传/下载。上传成功、受限配额延后（`deferred`）与失败操作均记录在目标状态库（`base` / `pending_ops`）中供后续轮次续传。
 - 流式传输：下载流式写入临时文件并校验 Content-Length；上传使用 `ReaderStream` + `Content-Length`。所有操作不接触密钥/明文。
 
 ### 12.3 状态库与引擎
