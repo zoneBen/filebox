@@ -10,12 +10,14 @@ import type {
   MountParams,
   VaultSummary,
   VaultUnlockResult,
+  VaultUsageResult,
 } from "../api/types";
 import { handleApiError } from "./errors";
 
 export interface VaultsState {
   vaults: VaultSummary[];
   mounts: MountInfo[];
+  usageByVault: Record<string, VaultUsageResult>;
   loading: boolean;
   initialized: boolean;
   error: ApiError | null;
@@ -46,11 +48,13 @@ export interface VaultsState {
     allowOther: boolean;
   }) => Promise<MountInfo>;
   unmountVault: (mountId: string) => Promise<void>;
+  loadUsage: (vaultId: string) => Promise<void>;
 }
 
 export const initialVaultsState = {
   vaults: [] as VaultSummary[],
   mounts: [] as MountInfo[],
+  usageByVault: {} as Record<string, VaultUsageResult>,
   loading: false,
   initialized: false,
   error: null as ApiError | null,
@@ -159,6 +163,18 @@ export const useVaultsStore = create<VaultsState>((set, get) => ({
       await get().refresh();
     } catch (error) {
       throw handleApiError(error);
+    }
+  },
+  loadUsage: async (vaultId) => {
+    try {
+      const usage = await getTransport().call<VaultUsageResult>("vault.usage", {
+        vault_id: vaultId,
+      });
+      set((state) => ({
+        usageByVault: { ...state.usageByVault, [vaultId]: usage },
+      }));
+    } catch {
+      // Usage is informational; keep the rest of the vault UI usable.
     }
   },
 }));

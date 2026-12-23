@@ -33,7 +33,7 @@ export function ExportKeyWizard({ vault, onDone, onCancel }: ExportKeyWizardProp
   const browse = async () => {
     const selected = await pickSavePath(
       t("fields.outputPath"),
-      `recovery-${vault.name.replace(/[^\w.-]+/g, "-")}.fbkey`,
+      `${vault.id}.fbkey`,
     );
     if (selected) {
       setOutputPath(selected);

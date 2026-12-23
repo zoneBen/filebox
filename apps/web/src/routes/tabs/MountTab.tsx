@@ -21,6 +21,13 @@ export function MountTab({ vault, onMount }: MountTabProps) {
   const unmountVault = useVaultsStore((state) => state.unmountVault);
   const [error, setError] = useState<string | null>(null);
 
+  const openLocation = async (path: string) => {
+    const ok = await openLocalPath(path);
+    if (!ok) {
+      addToast({ level: "error", title: t("common.error"), message: t("errors.OPEN_PATH_FAILED") });
+    }
+  };
+
   const unmount = async (mountId: string) => {
     setError(null);
     try {
@@ -40,15 +47,17 @@ export function MountTab({ vault, onMount }: MountTabProps) {
             <h2 className="panel-title">{t("detail.tabs.mount")}</h2>
             <p className="panel-subtitle">{t("mount.body")}</p>
           </div>
-          <Button
-            variant="primary"
-            onClick={onMount}
-            disabled={vault.locked}
-            title={vault.locked ? t("mount.lockedHint") : undefined}
-          >
-            <DriveIcon size={15} />
-            {t("detail.mount.add")}
-          </Button>
+          {vault.mounts.length === 0 ? (
+            <Button
+              variant="primary"
+              onClick={onMount}
+              disabled={vault.locked}
+              title={vault.locked ? t("mount.lockedHint") : undefined}
+            >
+              <DriveIcon size={15} />
+              {t("detail.mount.add")}
+            </Button>
+          ) : null}
         </div>
 
         {vault.locked ? (
@@ -77,7 +86,7 @@ export function MountTab({ vault, onMount }: MountTabProps) {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => void openLocalPath(mount.mount_point)}
+                    onClick={() => void openLocation(mount.mount_point)}
                   >
                     <ExternalLinkIcon size={14} />
                     {t("vaults.openLocation")}

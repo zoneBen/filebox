@@ -30,6 +30,13 @@ export interface VaultStatusResult {
   syncs: unknown[];
 }
 
+export interface VaultUsageResult {
+  vault_id: string;
+  storage_path: string;
+  total_bytes: number;
+  file_count: number;
+}
+
 export interface PingResult {
   version: string;
   pid: number;
@@ -165,16 +172,21 @@ export interface SyncStatusInfo {
   running: boolean;
 }
 
+export type SyncDirection = "bidirectional" | "upload" | "download";
+
 export interface SyncTargetInfo {
   id: string;
   vault_id: string;
   name: string;
-  backend: "webdav" | "openlist" | string;
+  backend: "webdav" | "ftp" | "sftp" | string;
   root: string;
   enabled: boolean;
   auto_sync: boolean;
   interval_secs: number;
   conflict_policy: string;
+  direction: SyncDirection;
+  delete_remote_missing_local: boolean;
+  delete_local_missing_remote: boolean;
   exclude: string[];
   config: Record<string, unknown>;
   has_secret: boolean;
@@ -184,7 +196,7 @@ export interface SyncTargetInfo {
 export interface SyncTargetAddInput {
   vault_id: string;
   name: string;
-  backend: "webdav" | "openlist";
+  backend: "webdav" | "ftp" | "sftp";
   root: string;
   config: Record<string, unknown>;
   secrets: Record<string, unknown>;
@@ -193,13 +205,16 @@ export interface SyncTargetAddInput {
     auto_sync: boolean;
     interval_secs: number;
     conflict_policy: string;
+    direction: SyncDirection;
+    delete_remote_missing_local: boolean;
+    delete_local_missing_remote: boolean;
     exclude: string[];
   };
 }
 
 export interface SyncTargetPatch {
   name?: string;
-  backend?: "webdav" | "openlist";
+  backend?: "webdav" | "ftp" | "sftp";
   root?: string;
   config?: Record<string, unknown>;
   secrets?: Record<string, unknown>;
@@ -207,6 +222,9 @@ export interface SyncTargetPatch {
   auto_sync?: boolean;
   interval_secs?: number;
   conflict_policy?: string;
+  direction?: SyncDirection;
+  delete_remote_missing_local?: boolean;
+  delete_local_missing_remote?: boolean;
   exclude?: string[];
 }
 

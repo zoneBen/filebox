@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { HashRouter, Navigate, Route, Routes } from "react-router-dom";
 
+import { setTrayLanguage } from "./api/native";
 import { getTransport } from "./api/transport";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { AppShell } from "./components/layout/AppShell";
@@ -63,14 +64,20 @@ function AppContent() {
 }
 
 function App() {
+  const language = useUiStore((state) => state.language);
+
   useEffect(() => {
     applyTheme(useUiStore.getState().theme);
-    if (typeof document !== "undefined") {
-      document.documentElement.lang = useUiStore.getState().language;
-    }
     const stopWatching = watchSystemTheme();
     return () => stopWatching();
   }, []);
+
+  useEffect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.lang = language;
+    }
+    void setTrayLanguage(language);
+  }, [language]);
 
   return (
     <ErrorBoundary>

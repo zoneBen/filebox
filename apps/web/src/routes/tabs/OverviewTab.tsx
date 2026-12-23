@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { copyText, openLocalPath } from "../../api/native";
 import { toApiError } from "../../api/transport";
@@ -15,7 +15,7 @@ import {
 import { useI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
 import { useVaultsStore } from "../../stores/vaults";
-import { formatDate } from "../../utils/format";
+import { formatBytes, formatDate } from "../../utils/format";
 
 interface OverviewTabProps {
   vault: VaultSummary;
@@ -28,7 +28,20 @@ export function OverviewTab({ vault, onUnlock, onMount }: OverviewTabProps) {
   const language = useUiStore((state) => state.language);
   const addToast = useUiStore((state) => state.addToast);
   const unmountVault = useVaultsStore((state) => state.unmountVault);
+  const usage = useVaultsStore((state) => state.usageByVault[vault.id]);
+  const loadUsage = useVaultsStore((state) => state.loadUsage);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void loadUsage(vault.id);
+  }, [vault.id, vault.mounts.length, loadUsage]);
+
+  const openLocation = async (path: string) => {
+    const ok = await openLocalPath(path);
+    if (!ok) {
+      addToast({ level: "error", title: t("common.error"), message: t("errors.OPEN_PATH_FAILED") });
+    }
+  };
 
   const copyId = async () => {
     const ok = await copyText(vault.id);
@@ -61,12 +74,12 @@ export function OverviewTab({ vault, onUnlock, onMount }: OverviewTabProps) {
                 <UnlockIcon size={15} />
                 {t("common.unlock")}
               </Button>
-            ) : (
+            ) : vault.mounts.length === 0 ? (
               <Button variant="primary" onClick={onMount}>
                 <DriveIcon size={15} />
                 {t("common.mount")}
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
 
@@ -74,6 +87,16 @@ export function OverviewTab({ vault, onUnlock, onMount }: OverviewTabProps) {
           <div className="info-row wide">
             <span className="info-label">{t("detail.overview.storage")}</span>
             <span className="info-value mono">{vault.storage_path}</span>
+          </div>
+          <div className="info-row">
+            <span className="info-label">{t("detail.overview.usage")}</span>
+            <span className="info-value">
+              {usage
+                ? `${formatBytes(usage.total_bytes, language)} · ${t("detail.overview.usageFiles", {
+                    count: usage.file_count,
+                  })}`
+                : t("common.loading")}
+            </span>
           </div>
           <div className="info-row">
             <span className="info-label">{t("detail.overview.vaultId")}</span>
@@ -136,7 +159,7 @@ export function OverviewTab({ vault, onUnlock, onMount }: OverviewTabProps) {
                   <Button
                     size="sm"
                     variant="secondary"
-                    onClick={() => void openLocalPath(mount.mount_point)}
+                    onClick={() => void openLocation(mount.mount_point)}
                   >
                     <ExternalLinkIcon size={14} />
                     {t("detail.overview.openMount")}

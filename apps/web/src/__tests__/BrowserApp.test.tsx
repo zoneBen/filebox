@@ -135,14 +135,23 @@ describe("FileBox browser Web UI", () => {
     });
 
     await user.click(screen.getByRole("tab", { name: "Security" }));
-    await user.type(screen.getByLabelText("Recovery passphrase"), "recovery-pass-1");
+    await user.click(screen.getByRole("button", { name: "Export recovery key" }));
+    const exportDialog = await screen.findByRole("dialog");
     await user.type(
-      screen.getByLabelText("Confirm recovery passphrase"),
+      within(exportDialog).getByLabelText("Recovery passphrase"),
       "recovery-pass-1",
     );
-    expect(screen.queryByRole("button", { name: "Browse…" })).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Export recovery key" }));
-    expect((await screen.findAllByText("Recovery key exported")).length).toBeGreaterThan(0);
+    await user.type(
+      within(exportDialog).getByLabelText("Confirm recovery passphrase"),
+      "recovery-pass-1",
+    );
+    expect(
+      within(exportDialog).queryByRole("button", { name: "Browse…" }),
+    ).not.toBeInTheDocument();
+    await user.click(within(exportDialog).getByRole("button", { name: "Export recovery key" }));
+    expect(
+      (await screen.findAllByText("Recovery key exported")).length,
+    ).toBeGreaterThan(0);
     const exportCall = state.calls.find((call) => call.method === "key.export");
     expect(exportCall?.params).toMatchObject({
       vault_id: "imported-1",

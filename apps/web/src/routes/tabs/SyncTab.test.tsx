@@ -58,6 +58,9 @@ function createSyncFake(initialTargets: SyncTargetInfo[] = []) {
             auto_sync: true,
             interval_secs: 300,
             conflict_policy: "keep_both",
+            direction: "bidirectional",
+            delete_remote_missing_local: false,
+            delete_local_missing_remote: false,
             exclude: [],
             config: (p.config ?? {}) as Record<string, unknown>,
             has_secret: true,
@@ -162,11 +165,57 @@ describe("SyncTab", () => {
       root: "/filebox/backup",
       config: { url: "https://nas.example.com/dav", username: "alice" },
       secrets: { password: "secret-pass" },
-      options: { enabled: true, auto_sync: true, interval_secs: 300, conflict_policy: "keep_both" },
+      options: {
+        enabled: true,
+        auto_sync: true,
+        interval_secs: 300,
+        conflict_policy: "keep_both",
+        direction: "bidirectional",
+        delete_remote_missing_local: false,
+        delete_local_missing_remote: false,
+      },
     });
     await waitFor(() =>
       expect(calls.some((call) => call.method === "sync.run")).toBe(true),
     );
+  });
+
+  it("configures an FTP upload-only target with remote deletion opt-in", async () => {
+    const { transport, calls } = createSyncFake();
+    setTransport(transport);
+    const user = userEvent.setup();
+    render(
+      <I18nProvider>
+        <SyncTab vault={vault} />
+      </I18nProvider>,
+    );
+    await screen.findByText("No sync target configured");
+    await user.click(screen.getByRole("button", { name: "Add sync target" }));
+    await user.type(screen.getByLabelText("Name"), "FTP Backup");
+    await user.selectOptions(screen.getByLabelText("Backend"), "ftp");
+    await user.type(screen.getByLabelText("Server host"), "ftp.example.com");
+    await user.type(screen.getByLabelText("Username"), "backup");
+    await user.type(screen.getByLabelText("Password"), "ftp-pass");
+    await user.selectOptions(screen.getByLabelText("Sync direction"), "upload");
+    await user.click(
+      screen.getByLabelText(
+        "Also delete files on the remote when missing locally (off by default: keep remote files)",
+      ),
+    );
+    await user.click(screen.getByRole("button", { name: "Save & sync" }));
+    expect(await screen.findByText("FTP Backup")).toBeInTheDocument();
+    const addCall = calls.find((call) => call.method === "sync.target.add");
+    expect(addCall?.params).toMatchObject({
+      name: "FTP Backup",
+      backend: "ftp",
+      config: { host: "ftp.example.com", port: 21, username: "backup" },
+      secrets: { password: "ftp-pass" },
+      options: {
+        direction: "upload",
+        delete_remote_missing_local: true,
+        delete_local_missing_remote: false,
+      },
+    });
   });
 
   it("tests connection, runs, pauses and shows conflicts for an existing target", async () => {
@@ -180,6 +229,9 @@ describe("SyncTab", () => {
       auto_sync: true,
       interval_secs: 300,
       conflict_policy: "keep_both",
+      direction: "bidirectional",
+      delete_remote_missing_local: false,
+      delete_local_missing_remote: false,
       exclude: [],
       config: { url: "https://nas.example.com/dav", username: "alice" },
       has_secret: true,

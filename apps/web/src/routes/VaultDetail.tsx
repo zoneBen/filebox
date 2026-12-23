@@ -130,12 +130,12 @@ export function VaultDetailPage() {
                 <UnlockIcon size={15} />
                 {t("common.unlock")}
               </Button>
-            ) : (
+            ) : vault.mounts.length === 0 ? (
               <Button variant="primary" onClick={() => setMountTarget(vault)}>
                 <DriveIcon size={15} />
                 {t("common.mount")}
               </Button>
-            )}
+            ) : null}
           </div>
         </div>
       </header>

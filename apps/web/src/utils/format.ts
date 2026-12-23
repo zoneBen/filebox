@@ -36,3 +36,21 @@ export function passwordStrength(password: string): {
 export function sanitizeFileName(value: string): string {
   return value.replace(/[^\w.-]+/g, "-").replace(/^-+|-+$/g, "") || "filebox";
 }
+
+export function formatBytes(bytes: number, language = "zh-CN"): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) {
+    return "0 B";
+  }
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let value = bytes;
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  const formatted = new Intl.NumberFormat(language, {
+    maximumFractionDigits: unit === 0 ? 0 : 1,
+    minimumFractionDigits: 0,
+  }).format(value);
+  return `${formatted} ${units[unit]}`;
+}

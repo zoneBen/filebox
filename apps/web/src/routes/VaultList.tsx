@@ -20,7 +20,7 @@ import { UnlockDialog } from "../components/vault/UnlockDialog";
 import { useI18n } from "../i18n";
 import { useUiStore } from "../stores/ui";
 import { useVaultsStore } from "../stores/vaults";
-import { formatDate } from "../utils/format";
+import { formatBytes, formatDate } from "../utils/format";
 
 function VaultBadges({ vault }: { vault: VaultSummary }) {
   const { t } = useI18n();
@@ -58,6 +58,8 @@ export function VaultListPage() {
   const error = useVaultsStore((state) => state.error);
   const refresh = useVaultsStore((state) => state.refresh);
   const unmountVault = useVaultsStore((state) => state.unmountVault);
+  const usageByVault = useVaultsStore((state) => state.usageByVault);
+  const loadUsage = useVaultsStore((state) => state.loadUsage);
   const [search, setSearch] = useState("");
   const [unlockTarget, setUnlockTarget] = useState<VaultSummary | null>(null);
   const [mountTarget, setMountTarget] = useState<VaultSummary | null>(null);
@@ -67,6 +69,22 @@ export function VaultListPage() {
       void refresh();
     }
   }, [initialized, refresh]);
+
+  useEffect(() => {
+    if (!initialized) return;
+    for (const vault of vaults) {
+      if (!usageByVault[vault.id]) {
+        void loadUsage(vault.id);
+      }
+    }
+  }, [initialized, vaults, usageByVault, loadUsage]);
+
+  const openMountedPath = async (path: string) => {
+    const ok = await openLocalPath(path);
+    if (!ok) {
+      addToast({ level: "error", title: t("common.error"), message: t("errors.OPEN_PATH_FAILED") });
+    }
+  };
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -182,6 +200,9 @@ export function VaultListPage() {
                       date: formatDate(vault.created_at, language),
                     })}
                   </span>
+                  {usageByVault[vault.id] ? (
+                    <span>· {formatBytes(usageByVault[vault.id].total_bytes, language)}</span>
+                  ) : null}
                   {vault.mounts.length > 0 ? (
                     <span>· {t("vaults.mountsCount", { count: vault.mounts.length })}</span>
                   ) : null}
@@ -207,7 +228,7 @@ export function VaultListPage() {
                     <Button
                       size="sm"
                       variant="secondary"
-                      onClick={() => void openLocalPath(vault.mounts[0].mount_point)}
+                      onClick={() => void openMountedPath(vault.mounts[0].mount_point)}
                     >
                       <ExternalLinkIcon size={14} />
                       {t("vaults.openLocation")}

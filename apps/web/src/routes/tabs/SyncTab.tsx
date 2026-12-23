@@ -16,15 +16,21 @@ import { useSyncStore } from "../../stores/sync";
 import { useUiStore } from "../../stores/ui";
 import { formatDate } from "../../utils/format";
 
-type BackendKind = "webdav" | "openlist";
+type BackendKind = "webdav" | "ftp" | "sftp";
+type DirectionKind = "bidirectional" | "upload" | "download";
 
 interface TargetFormState {
   name: string;
   backend: BackendKind;
   url: string;
+  host: string;
+  port: string;
   root: string;
   username: string;
   secret: string;
+  direction: DirectionKind;
+  deleteRemoteMissingLocal: boolean;
+  deleteLocalMissingRemote: boolean;
   autoSync: boolean;
   enabled: boolean;
   interval: string;
@@ -34,20 +40,45 @@ interface TargetFormState {
 
 function formForTarget(target?: SyncTargetInfo | null): TargetFormState {
   const config = (target?.config ?? {}) as Record<string, unknown>;
-  const isOpenlist = target?.backend === "openlist";
+  const backend: BackendKind =
+    target?.backend === "ftp" || target?.backend === "sftp" ? target.backend : "webdav";
+  const defaultPort = backend === "ftp" ? "21" : backend === "sftp" ? "22" : "";
   return {
     name: target?.name ?? "",
-    backend: isOpenlist ? "openlist" : "webdav",
+    backend,
     url: typeof config.url === "string" ? config.url : "",
+    host: typeof config.host === "string" ? config.host : "",
+    port:
+      config.port !== undefined && config.port !== null
+        ? String(config.port)
+        : defaultPort,
     root: target?.root ?? "/filebox/backup",
     username: typeof config.username === "string" ? config.username : "",
     secret: "",
+    direction:
+      target?.direction === "upload" || target?.direction === "download"
+        ? target.direction
+        : "bidirectional",
+    deleteRemoteMissingLocal: target?.delete_remote_missing_local ?? false,
+    deleteLocalMissingRemote: target?.delete_local_missing_remote ?? false,
     autoSync: target?.auto_sync ?? true,
     enabled: target?.enabled ?? true,
     interval: String(target?.interval_secs ?? 300),
     exclude: (target?.exclude ?? []).join("\n"),
     runAfterSave: !target,
   };
+}
+
+function targetServer(target: SyncTargetInfo): string {
+  const config = (target.config ?? {}) as Record<string, unknown>;
+  if (typeof config.url === "string" && config.url) {
+    return config.url;
+  }
+  if (typeof config.host === "string" && config.host) {
+    const port = config.port ? `:${String(config.port)}` : "";
+    return `${target.backend}://${config.host}${port}`;
+  }
+  return "";
 }
 
 function parseExclude(text: string): string[] {
@@ -90,40 +121,68 @@ function TargetWizard({
     setError(null);
     const name = form.name.trim();
     const url = form.url.trim();
+    const host = form.host.trim();
+    const port = Number.parseInt(form.port, 10);
     const interval = Number.parseInt(form.interval, 10);
     if (!name) return setError(t("fields.nameRequired"));
-    if (!url) return setError(t("fields.urlRequired"));
+    if (form.backend === "webdav") {
+      if (!url) return setError(t("fields.urlRequired"));
+    } else {
+      if (!host) return setError(t("fields.hostRequired"));
+      if (!Number.isFinite(port) || port <= 0 || port > 65535) {
+        return setError(t("fields.portInvalid"));
+      }
+    }
     if (!Number.isFinite(interval) || interval < 0) {
       return setError(t("fields.intervalInvalid"));
     }
-    if (!editing && !form.secret.trim()) {
-      return setError(
-        form.backend === "webdav"
-          ? t("fields.passwordRequired")
-          : t("fields.openlistTokenRequired"),
-      );
+    const username = form.username.trim();
+    if (form.backend === "sftp" && !username) {
+      return setError(t("fields.usernameRequired"));
     }
-    const config: Record<string, unknown> = {
-      ...((target?.config as Record<string, unknown>) ?? {}),
-      url,
-    };
+    if (!editing) {
+      if (form.backend === "sftp" && !form.secret.trim()) {
+        return setError(t("fields.passwordRequired"));
+      }
+      if (form.backend === "webdav" && username && !form.secret.trim()) {
+        return setError(t("fields.passwordRequired"));
+      }
+    }
+    const existingConfig = (target?.config as Record<string, unknown>) ?? {};
+    let config: Record<string, unknown>;
     if (form.backend === "webdav") {
-      const username = form.username.trim();
+      config = { ...existingConfig, url };
       if (username) config.username = username;
       else delete config.username;
+      delete config.host;
+      delete config.port;
     } else {
-      delete config.username;
+      config = {
+        ...existingConfig,
+        host,
+        port,
+        ...(username ? { username } : {}),
+      };
+      if (!username) delete config.username;
+      delete config.url;
+      delete config.allow_insecure_http;
     }
-    const secrets: Record<string, unknown> | null = form.secret.trim()
-      ? form.backend === "webdav"
-        ? { password: form.secret }
-        : { token: form.secret }
-      : null;
+    let secrets: Record<string, unknown> | null = null;
+    if (form.secret.trim()) {
+      secrets = { password: form.secret };
+    } else if (!editing && form.backend === "ftp") {
+      secrets = { password: "" };
+    } else if (!editing && form.backend === "webdav") {
+      secrets = {};
+    }
     const options = {
       enabled: form.enabled,
       auto_sync: form.autoSync,
       interval_secs: interval,
       conflict_policy: "keep_both",
+      direction: form.direction,
+      delete_remote_missing_local: form.deleteRemoteMissingLocal,
+      delete_local_missing_remote: form.deleteLocalMissingRemote,
       exclude: parseExclude(form.exclude),
     };
     setSaving(true);
@@ -187,25 +246,57 @@ function TargetWizard({
               id="sync-backend"
               className="select"
               value={form.backend}
-              onChange={(event) => update("backend", event.target.value as BackendKind)}
+              onChange={(event) => {
+                const backend = event.target.value as BackendKind;
+                update("backend", backend);
+                if (backend !== "webdav" && form.backend !== backend) {
+                  update("port", backend === "ftp" ? "21" : "22");
+                }
+              }}
             >
               <option value="webdav">WebDAV</option>
-              <option value="openlist">OpenList</option>
+              <option value="ftp">FTP</option>
+              <option value="sftp">SFTP</option>
             </select>
           </Field>
-          <Field label={t("sync.fields.url")} htmlFor="sync-url">
-            <input
-              id="sync-url"
-              className="input"
-              value={form.url}
-              onChange={(event) => update("url", event.target.value)}
-              placeholder={
-                form.backend === "webdav"
-                  ? "https://nas.example.com/dav"
-                  : "https://openlist.example.com"
-              }
-            />
-          </Field>
+          {form.backend === "webdav" ? (
+            <Field label={t("sync.fields.url")} htmlFor="sync-url">
+              <input
+                id="sync-url"
+                className="input"
+                value={form.url}
+                onChange={(event) => update("url", event.target.value)}
+                placeholder="https://nas.example.com/dav"
+              />
+            </Field>
+          ) : (
+            <>
+              <Field label={t("sync.fields.host")} htmlFor="sync-host">
+                <input
+                  id="sync-host"
+                  className="input"
+                  value={form.host}
+                  onChange={(event) => update("host", event.target.value)}
+                  placeholder={
+                    form.backend === "ftp"
+                      ? "ftp.example.com"
+                      : "sftp.example.com"
+                  }
+                />
+              </Field>
+              <Field label={t("sync.fields.port")} htmlFor="sync-port">
+                <input
+                  id="sync-port"
+                  className="input"
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={form.port}
+                  onChange={(event) => update("port", event.target.value)}
+                />
+              </Field>
+            </>
+          )}
           <Field
             label={t("sync.fields.root")}
             htmlFor="sync-root"
@@ -219,19 +310,18 @@ function TargetWizard({
               placeholder="/filebox/backup"
             />
           </Field>
-          {form.backend === "webdav" ? (
-            <Field label={t("sync.fields.username")} htmlFor="sync-username">
-              <input
-                id="sync-username"
-                className="input"
-                autoComplete="off"
-                value={form.username}
-                onChange={(event) => update("username", event.target.value)}
-              />
-            </Field>
-          ) : null}
+          <Field label={t("sync.fields.username")} htmlFor="sync-username">
+            <input
+              id="sync-username"
+              className="input"
+              autoComplete="off"
+              value={form.username}
+              onChange={(event) => update("username", event.target.value)}
+              placeholder={form.backend === "ftp" ? "anonymous" : undefined}
+            />
+          </Field>
           <Field
-            label={form.backend === "webdav" ? t("fields.password") : t("sync.fields.token")}
+            label={t("fields.password")}
             htmlFor="sync-secret"
             hint={editing ? t("sync.fields.secretKeepHint") : undefined}
           >
@@ -244,6 +334,24 @@ function TargetWizard({
               onChange={(event) => update("secret", event.target.value)}
               placeholder={editing ? t("sync.fields.secretKeepPlaceholder") : undefined}
             />
+          </Field>
+          <Field
+            label={t("sync.fields.direction")}
+            htmlFor="sync-direction"
+            hint={t(`sync.direction.${form.direction}Hint`)}
+          >
+            <select
+              id="sync-direction"
+              className="select"
+              value={form.direction}
+              onChange={(event) =>
+                update("direction", event.target.value as DirectionKind)
+              }
+            >
+              <option value="bidirectional">{t("sync.direction.bidirectional")}</option>
+              <option value="upload">{t("sync.direction.upload")}</option>
+              <option value="download">{t("sync.direction.download")}</option>
+            </select>
           </Field>
           <Field label={t("sync.fields.interval")} htmlFor="sync-interval">
             <input
@@ -292,6 +400,30 @@ function TargetWizard({
             <span>{t("sync.fields.runAfterSave")}</span>
           </label>
         </div>
+        {form.direction === "upload" ? (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.deleteRemoteMissingLocal}
+              onChange={(event) =>
+                update("deleteRemoteMissingLocal", event.target.checked)
+              }
+            />
+            <span>{t("sync.fields.deleteRemoteMissingLocal")}</span>
+          </label>
+        ) : null}
+        {form.direction === "download" ? (
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.deleteLocalMissingRemote}
+              onChange={(event) =>
+                update("deleteLocalMissingRemote", event.target.checked)
+              }
+            />
+            <span>{t("sync.fields.deleteLocalMissingRemote")}</span>
+          </label>
+        ) : null}
         {error ? (
           <div className="form-error" role="alert">
             {error}
@@ -477,10 +609,11 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
                   ? Math.min(100, Math.round((progress.done / progress.total) * 100))
                   : 0;
               const targetBusy = busy[target.id] ?? null;
-              const url =
-                typeof (target.config as Record<string, unknown>).url === "string"
-                  ? String((target.config as Record<string, unknown>).url)
-                  : "";
+              const url = targetServer(target);
+              const directionKey =
+                target.direction === "upload" || target.direction === "download"
+                  ? target.direction
+                  : "bidirectional";
               return (
                 <article className="sync-card" key={target.id}>
                   <div className="sync-card-head">
@@ -488,6 +621,7 @@ export function SyncTab({ vault }: { vault: VaultSummary }) {
                       <div className="sync-card-title">
                         <strong>{target.name}</strong>
                         <Badge tone="neutral">{target.backend.toUpperCase()}</Badge>
+                        <Badge tone="info">{t(`sync.directionShort.${directionKey}` as never)}</Badge>
                         <Badge tone={tone}>{label}</Badge>
                         {target.enabled ? null : <Badge tone="warning">{t("sync.disabled")}</Badge>}
                       </div>

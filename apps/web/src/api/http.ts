@@ -51,6 +51,8 @@ export function httpRequestFor(method: string, rawParams: unknown): HttpRequestS
       };
     case "vault.status":
       return { method: "GET", path: `/api/vaults/${enc(params.vault_id)}` };
+    case "vault.usage":
+      return { method: "GET", path: `/api/vaults/${enc(params.vault_id)}/usage` };
     case "mount.mount":
       return { method: "POST", path: "/api/mounts", body: params };
     case "mount.unmount":

@@ -136,6 +136,15 @@ export function createFakeDaemon(initialVaults: VaultSummary[] = []) {
           state.vaults = state.vaults.filter((vault) => vault.id !== id);
           return {} as T;
         }
+        case "vault.usage": {
+          const vault = getVault(String(p.vault_id ?? ""));
+          return {
+            vault_id: vault.id,
+            storage_path: vault.storage_path,
+            total_bytes: 4096,
+            file_count: 2,
+          } as T;
+        }
         case "mount.mount": {
           const vault = getVault(String(p.vault_id ?? ""));
           if (vault.locked) {

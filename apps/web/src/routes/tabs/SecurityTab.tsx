@@ -16,14 +16,16 @@ interface SecurityTabProps {
   onRemoved: () => void;
 }
 
+type SecurityDialog = "password" | "export" | "remove" | null;
+
 export function SecurityTab({ vault, onRemoved }: SecurityTabProps) {
   const { t, errorText } = useI18n();
   const addToast = useUiStore((state) => state.addToast);
   const lockVault = useVaultsStore((state) => state.lockVault);
   const removeVault = useVaultsStore((state) => state.removeVault);
+  const [dialog, setDialog] = useState<SecurityDialog>(null);
   const [lockError, setLockError] = useState<string | null>(null);
   const [locking, setLocking] = useState(false);
-  const [removeOpen, setRemoveOpen] = useState(false);
   const [deleteData, setDeleteData] = useState(false);
   const [removeError, setRemoveError] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
@@ -49,7 +51,7 @@ export function SecurityTab({ vault, onRemoved }: SecurityTabProps) {
     try {
       await removeVault(vault.id, deleteData);
       addToast({ level: "success", title: t("toast.vaultRemoved"), message: vault.name });
-      setRemoveOpen(false);
+      setDialog(null);
       onRemoved();
     } catch (err) {
       const apiError = toApiError(err);
@@ -66,75 +68,114 @@ export function SecurityTab({ vault, onRemoved }: SecurityTabProps) {
       <section className="panel">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">{t("detail.security.changePassword")}</h2>
-            <p className="panel-subtitle">{t("detail.security.changePasswordHint")}</p>
+            <h2 className="panel-title">{t("detail.security.title")}</h2>
+            <p className="panel-subtitle">{t("detail.security.subtitle")}</p>
           </div>
         </div>
-        <ChangePasswordForm vault={vault} />
-      </section>
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2 className="panel-title">{t("detail.security.exportKey")}</h2>
-            <p className="panel-subtitle">{t("detail.security.exportKeyHint")}</p>
+        <div className="security-action-list">
+          <div className="security-action-row">
+            <span className="security-action-icon" aria-hidden="true">
+              <KeyIcon size={18} />
+            </span>
+            <div className="security-action-copy">
+              <strong>{t("detail.security.changePassword")}</strong>
+              <p>{t("detail.security.changePasswordHint")}</p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => setDialog("password")}>
+              {t("detail.security.changePassword")}
+            </Button>
           </div>
-          <KeyIcon />
-        </div>
-        <ExportKeyWizard vault={vault} />
-      </section>
 
-      <section className="panel">
-        <div className="panel-header">
-          <div>
-            <h2 className="panel-title">{t("detail.security.lock")}</h2>
-            <p className="panel-subtitle">{t("lock.confirmBody")}</p>
+          <div className="security-action-row">
+            <span className="security-action-icon" aria-hidden="true">
+              <KeyIcon size={18} />
+            </span>
+            <div className="security-action-copy">
+              <strong>{t("detail.security.exportKey")}</strong>
+              <p>{t("detail.security.exportKeyHint")}</p>
+            </div>
+            <Button variant="secondary" size="sm" onClick={() => setDialog("export")}>
+              {t("detail.security.exportKey")}
+            </Button>
           </div>
-          <Button
-            variant="secondary"
-            onClick={() => void lock()}
-            disabled={lockDisabled}
-            loading={locking}
-            title={lockDisabled ? t("lock.disabledMounted") : undefined}
-          >
-            <LockIcon size={15} />
-            {t("detail.security.lock")}
-          </Button>
-        </div>
-        {vault.mounts.length > 0 ? (
-          <div className="hint-box">{t("lock.mountedHint")}</div>
-        ) : null}
-        {lockError ? (
-          <div className="form-error mt-sm" role="alert">
-            {lockError}
-          </div>
-        ) : null}
-      </section>
 
-      <section className="panel danger-zone">
-        <div className="panel-header">
-          <div>
-            <h2 className="panel-title">{t("detail.security.dangerZone")}</h2>
-            <p className="panel-subtitle">{t("detail.security.removeHint")}</p>
+          <div className="security-action-row">
+            <span className="security-action-icon" aria-hidden="true">
+              <LockIcon size={18} />
+            </span>
+            <div className="security-action-copy">
+              <strong>{t("detail.security.lock")}</strong>
+              <p>
+                {vault.mounts.length > 0 ? t("lock.mountedHint") : t("lock.confirmBody")}
+              </p>
+              {lockError ? (
+                <div className="form-error mt-sm" role="alert">
+                  {lockError}
+                </div>
+              ) : null}
+            </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => void lock()}
+              disabled={lockDisabled}
+              loading={locking}
+              title={lockDisabled ? t("lock.disabledMounted") : undefined}
+            >
+              <LockIcon size={14} />
+              {t("detail.security.lock")}
+            </Button>
           </div>
-          <Button
-            variant="danger-ghost"
-            onClick={() => {
-              setDeleteData(false);
-              setRemoveError(null);
-              setRemoveOpen(true);
-            }}
-          >
-            <TrashIcon />
-            {t("detail.security.remove")}
-          </Button>
+
+          <div className="security-action-row danger">
+            <span className="security-action-icon" aria-hidden="true">
+              <TrashIcon size={18} />
+            </span>
+            <div className="security-action-copy">
+              <strong>{t("detail.security.remove")}</strong>
+              <p>{t("detail.security.removeHint")}</p>
+            </div>
+            <Button
+              variant="danger-ghost"
+              size="sm"
+              onClick={() => {
+                setDeleteData(false);
+                setRemoveError(null);
+                setDialog("remove");
+              }}
+            >
+              <TrashIcon size={14} />
+              {t("detail.security.remove")}
+            </Button>
+          </div>
         </div>
       </section>
 
       <Dialog
-        open={removeOpen}
+        open={dialog === "password"}
+        title={t("detail.security.changePassword")}
+        onClose={() => setDialog(null)}
+      >
+        <div className="form-stack">
+          <p className="muted">{t("detail.security.changePasswordHint")}</p>
+          <ChangePasswordForm vault={vault} />
+        </div>
+      </Dialog>
+
+      <Dialog
+        open={dialog === "export"}
+        title={t("export.title")}
+        onClose={() => setDialog(null)}
+        wide
+      >
+        <ExportKeyWizard vault={vault} onCancel={() => setDialog(null)} />
+      </Dialog>
+
+      <Dialog
+        open={dialog === "remove"}
         title={t("remove.title")}
-        onClose={() => setRemoveOpen(false)}
+        onClose={() => setDialog(null)}
       >
         <form className="form-stack" onSubmit={(event) => void submitRemove(event)}>
           <p>{t("remove.body", { name: vault.name })}</p>
@@ -152,7 +193,7 @@ export function SecurityTab({ vault, onRemoved }: SecurityTabProps) {
             </div>
           ) : null}
           <div className="dialog-footer" style={{ padding: "8px 0 0", borderTop: "none" }}>
-            <Button variant="ghost" onClick={() => setRemoveOpen(false)} disabled={removing}>
+            <Button variant="ghost" onClick={() => setDialog(null)} disabled={removing}>
               {t("common.cancel")}
             </Button>
             <Button type="submit" variant="danger" loading={removing}>

@@ -1533,6 +1533,64 @@ textarea {
   font-family: var(--font-body);
 }
 
+.security-action-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.security-action-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 2px;
+  border-top: 1px solid var(--line);
+}
+
+.security-action-row:first-child {
+  border-top: none;
+  padding-top: 4px;
+}
+
+.security-action-row:last-child {
+  padding-bottom: 2px;
+}
+
+.security-action-icon {
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--accent);
+}
+
+.security-action-copy {
+  min-width: 0;
+  flex: 1;
+}
+
+.security-action-copy strong {
+  font-size: 14px;
+}
+
+.security-action-copy p {
+  margin: 4px 0 0;
+  color: var(--ink-muted);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.security-action-row.danger .security-action-icon {
+  color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.security-action-row.danger strong {
+  color: var(--danger);
+}
+
 @media (max-width: 900px) {
   .app-shell {
     grid-template-columns: 1fr;
