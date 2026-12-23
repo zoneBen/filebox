@@ -319,6 +319,21 @@ mod tests {
     }
 
     #[test]
+    fn offsets_beyond_4_gib_use_64_bit_arithmetic() {
+        let off = 6u64 * 1024 * 1024 * 1024;
+        let (index, inner) = chunk_location(off).unwrap();
+        assert_eq!(index, 1_572_864);
+        assert_eq!(inner, 0);
+        assert_eq!(
+            chunk_ciphertext_offset(index),
+            FILE_HEADER_LEN as u64 + u64::from(index) * FULL_CHUNK_CIPHERTEXT_LEN as u64
+        );
+        let max_off = MAX_PLAINTEXT_SIZE - 1;
+        let (max_index, _) = chunk_location(max_off).unwrap();
+        assert!(chunk_ciphertext_offset(max_index) > 4 * 1024 * 1024 * 1024);
+    }
+
+    #[test]
     fn chunk_offsets_and_locations() {
         assert_eq!(chunk_ciphertext_offset(0), 40);
         assert_eq!(chunk_ciphertext_offset(1), 40 + 4116);

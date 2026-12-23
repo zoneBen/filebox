@@ -28,6 +28,23 @@ fn fallback() -> StatFs {
     }
 }
 
+fn from_byte_counts(total: u64, free: u64, available: u64) -> StatFs {
+    const BSIZE: u64 = 4096;
+    let blocks = total.div_ceil(BSIZE).max(1);
+    let bfree = (free / BSIZE).min(blocks);
+    let bavail = (available / BSIZE).min(blocks);
+    StatFs {
+        blocks,
+        bfree,
+        bavail,
+        files: 1 << 20,
+        ffree: blocks.max(1 << 19),
+        bsize: BSIZE as u32,
+        namelen: 255,
+        frsize: BSIZE as u32,
+    }
+}
+
 /// Query filesystem statistics for the volume hosting `root`.
 pub(crate) fn statfs_for_path(root: &Path) -> StatFs {
     #[cfg(unix)]
@@ -49,7 +66,22 @@ pub(crate) fn statfs_for_path(root: &Path) -> StatFs {
         }
         fallback()
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        // Report the real capacity/free space of the underlying Windows
+        // volume. The old fallback exposed only 4 GiB (2 GiB free), which
+        // made Explorer refuse to copy files larger than the fake capacity
+        // even though the encrypted format and VFS support multi-GiB files.
+        if let (Ok(total), Ok(free), Ok(available)) = (
+            fs2::total_space(root),
+            fs2::free_space(root),
+            fs2::available_space(root),
+        ) {
+            return from_byte_counts(total, free, available);
+        }
+        fallback()
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = root;
         fallback()
@@ -77,5 +109,20 @@ mod tests {
         assert!(s.frsize > 0);
         assert_eq!(s.namelen, 255);
         assert!(s.blocks > 0);
+        assert!(s.bfree <= s.blocks);
+        assert!(s.bavail <= s.bfree);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_statfs_reports_real_volume_not_fake_4g() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = statfs_for_path(tmp.path());
+        let total = fs2::total_space(tmp.path()).unwrap();
+        let reported = s.blocks.saturating_mul(u64::from(s.bsize));
+        assert_eq!(s.bsize, 4096);
+        assert!(reported >= total.saturating_sub(4096));
+        assert!(s.bfree <= s.blocks);
+        assert!(s.bavail <= s.bfree);
     }
 }
