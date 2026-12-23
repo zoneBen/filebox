@@ -59,6 +59,11 @@ export function httpRequestFor(method: string, rawParams: unknown): HttpRequestS
       return { method: "DELETE", path: `/api/mounts/${enc(params.mount_id)}` };
     case "mount.list":
       return { method: "GET", path: "/api/mounts" };
+    case "mount.candidates":
+      return {
+        method: "GET",
+        path: `/api/mounts/candidates?vault_id=${enc(params.vault_id)}`,
+      };
     case "key.export":
       return {
         method: "POST",

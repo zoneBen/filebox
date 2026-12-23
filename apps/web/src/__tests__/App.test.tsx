@@ -99,7 +99,10 @@ describe("FileBox desktop UI flows", () => {
 
     await user.click(screen.getByRole("button", { name: "Mount" }));
     dialog = await screen.findByRole("dialog");
-    await user.type(within(dialog).getByLabelText("Mount point"), "Z:");
+    const mountSelect = await within(dialog).findByRole("combobox", {
+      name: "Mount point",
+    });
+    await user.selectOptions(mountSelect, "Z:");
     await user.click(within(dialog).getByRole("button", { name: "Mount" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
     expect(state.vaults[0].mounts).toHaveLength(1);

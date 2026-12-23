@@ -22,6 +22,7 @@ pub const VAULT_USAGE: &str = "vault.usage";
 pub const MOUNT_MOUNT: &str = "mount.mount";
 pub const MOUNT_UNMOUNT: &str = "mount.unmount";
 pub const MOUNT_LIST: &str = "mount.list";
+pub const MOUNT_CANDIDATES: &str = "mount.candidates";
 
 pub const SYNC_TARGETS_LIST: &str = "sync.targets.list";
 pub const SYNC_TARGET_ADD: &str = "sync.target.add";
@@ -76,6 +77,8 @@ pub struct VaultSummary {
     pub locked: bool,
     #[serde(default)]
     pub mounts: Vec<MountInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_mount_point: Option<String>,
 }
 
 /// `system.ping` result.
@@ -205,6 +208,17 @@ pub struct MountParams {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MountIdParams {
     pub mount_id: String,
+}
+
+/// `mount.candidates` result: suggested/previous mount points.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountCandidatesResult {
+    pub vault_id: String,
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_mount_point: Option<String>,
+    #[serde(default)]
+    pub candidates: Vec<String>,
 }
 
 /// `key.export` params.

@@ -364,6 +364,25 @@ pub(crate) async fn mount_mount(
     Ok(ok_json(data))
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct MountCandidatesQuery {
+    vault_id: String,
+}
+
+pub(crate) async fn mount_candidates(
+    State(state): State<Arc<WebState>>,
+    headers: HeaderMap,
+    Query(query): Query<MountCandidatesQuery>,
+) -> Result<Response, WebError> {
+    call_authed(
+        &state,
+        &headers,
+        MOUNT_CANDIDATES,
+        json!({ "vault_id": query.vault_id }),
+    )
+    .await
+}
+
 pub(crate) async fn mount_unmount(
     State(state): State<Arc<WebState>>,
     headers: HeaderMap,

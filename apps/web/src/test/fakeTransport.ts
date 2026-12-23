@@ -76,6 +76,20 @@ export function createFakeDaemon(initialVaults: VaultSummary[] = []) {
           })) as T;
         case "mount.list":
           return state.vaults.flatMap((vault) => vault.mounts) as T;
+        case "mount.candidates": {
+          const vault = getVault(String(p.vault_id ?? ""));
+          const saved = vault.last_mount_point ?? null;
+          const candidates = [saved, "Z:", "Y:", "X:", "W:"].filter(
+            (item, index, list): item is string =>
+              Boolean(item) && list.indexOf(item) === index,
+          );
+          return {
+            vault_id: vault.id,
+            platform: "windows",
+            saved_mount_point: saved,
+            candidates,
+          } as T;
+        }
         case "vault.create": {
           if (state.vaults.some((vault) => vault.storage_path === p.storage_path)) {
             throw new ApiError("ALREADY_EXISTS", "already exists");
@@ -160,6 +174,7 @@ export function createFakeDaemon(initialVaults: VaultSummary[] = []) {
             started_at: "2026-12-22T08:00:00Z",
           };
           vault.mounts.push(info);
+          vault.last_mount_point = info.mount_point;
           return info as T;
         }
         case "mount.unmount": {

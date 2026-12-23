@@ -70,6 +70,7 @@ fn handle_method(
         MOUNT_MOUNT => handle_mount(state, parse_params(params)?),
         MOUNT_UNMOUNT => handle_unmount(state, parse_params(params)?),
         MOUNT_LIST => handle_mount_list(state),
+        MOUNT_CANDIDATES => handle_mount_candidates(state, parse_params(params)?),
         KEY_EXPORT => handle_key_export(state, parse_params(params)?),
         KEY_CHANGE_PASSWORD => handle_key_change_password(state, parse_params(params)?),
         CONFIG_GET => handle_config_get(state),
@@ -166,6 +167,7 @@ fn vault_summary(record: &VaultRecord, unlocked: bool, mounts: &MountManager) ->
         created_at: record.created_at.clone(),
         locked: !unlocked,
         mounts: mounts.list_for_vault(&record.id),
+        last_mount_point: record.last_mount_point.clone(),
     }
 }
 
@@ -195,6 +197,7 @@ fn register_created_vault(
         storage_path: storage.to_string_lossy().into_owned(),
         created_at,
         last_mounted_at: None,
+        last_mount_point: None,
         remember_in_keyring: false,
     };
     let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
@@ -218,6 +221,7 @@ fn register_created_vault(
         created_at: record.created_at.clone(),
         locked: false,
         mounts: Vec::new(),
+        last_mount_point: None,
     };
     drop(vaults);
     state.events.publish(
@@ -263,6 +267,7 @@ fn handle_vault_register(
             created_at: existing.created_at.clone(),
             locked: true,
             mounts: Vec::new(),
+            last_mount_point: existing.last_mount_point.clone(),
         };
         return to_json(&summary);
     }
@@ -279,6 +284,7 @@ fn handle_vault_register(
         storage_path: storage.to_string_lossy().into_owned(),
         created_at: config.created_at.clone(),
         last_mounted_at: None,
+        last_mount_point: None,
         remember_in_keyring: false,
     };
     vaults.records.push(record.clone());
@@ -293,6 +299,7 @@ fn handle_vault_register(
         created_at: record.created_at,
         locked: true,
         mounts: Vec::new(),
+        last_mount_point: None,
     };
     drop(vaults);
     to_json(&summary)
@@ -526,6 +533,66 @@ fn handle_vault_usage(state: &Arc<AppState>, params: VaultIdParams) -> Result<Va
     })
 }
 
+fn handle_mount_candidates(
+    state: &Arc<AppState>,
+    params: VaultIdParams,
+) -> Result<Value, DaemonError> {
+    let _admin = lock_admin(state);
+    let saved = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        let record = vaults
+            .record(&params.vault_id)
+            .ok_or_else(|| DaemonError::business("NOT_FOUND", "vault not found"))?;
+        record.last_mount_point.clone()
+    };
+    let mounts = state.mounts.lock().unwrap_or_else(|e| e.into_inner());
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(saved) = saved
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+    {
+        candidates.push(saved.to_string());
+    }
+    #[cfg(windows)]
+    {
+        for code in (b'D'..=b'Z').rev() {
+            let drive = format!("{}:", code as char);
+            if candidates
+                .iter()
+                .any(|item| item.eq_ignore_ascii_case(&drive))
+            {
+                continue;
+            }
+            let root = format!("{drive}\\");
+            if !std::path::Path::new(&root).exists() && !mounts.is_mount_point_used(&drive) {
+                candidates.push(drive);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let default_dir = state
+            .paths()
+            .data_dir()
+            .join("mounts")
+            .join(&params.vault_id);
+        if !candidates
+            .iter()
+            .any(|item| item == &default_dir.to_string_lossy())
+        {
+            let _ = std::fs::create_dir_all(&default_dir);
+            candidates.push(default_dir.to_string_lossy().into_owned());
+        }
+    }
+    to_json(&MountCandidatesResult {
+        vault_id: params.vault_id,
+        platform: if cfg!(windows) { "windows" } else { "unix" }.to_string(),
+        saved_mount_point: saved,
+        candidates,
+    })
+}
+
 fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, DaemonError> {
     let _admin = lock_admin(state);
     let config = state
@@ -600,8 +667,9 @@ fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, Dae
         let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(record) = vaults.record_mut(&params.vault_id) {
             record.last_mounted_at = Some(started_at);
+            record.last_mount_point = Some(mount_point.clone());
             if let Err(err) = vaults.save(&state.paths) {
-                tracing::warn!(error = %err, "failed to persist last_mounted_at");
+                tracing::warn!(error = %err, "failed to persist last mount point");
             }
         }
     }

@@ -10,6 +10,7 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 - Vault usage: `vault.usage` / `GET /api/vaults/{id}/usage` reports encrypted storage bytes and file count; shown on the vault list and overview tab.
 - Tray menu follows the UI language (default Chinese, updates immediately when language changes in Settings); tray Quit now unmounts all active mounts and shuts down the daemon before exiting.
 - `vault.usage` fake/HTTP/RPC test coverage and sync direction planning tests.
+- Mount point selection defaults to a dropdown of available drive letters (Windows) / managed mount directory (Unix) via `mount.candidates`; the last successfully mounted path is saved per vault (`vaults.json` `last_mount_point`) and preselected next time. Busy mount points still report `MOUNT_POINT_BUSY` for the user to choose another option.
 
 ### Changed
 

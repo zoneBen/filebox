@@ -99,6 +99,8 @@ const zhCN = {
   "fields.passphraseRequired": "请输入恢复口令",
   "fields.passphraseMismatch": "两次输入的恢复口令不一致",
   "fields.passphraseTooShort": "恢复口令至少 8 个字符",
+  "fields.mountPointCustom": "自定义路径…",
+  "fields.mountPointChoose": "从列表选择",
   "fields.mountPointRequired": "请输入挂载点",
   "fields.outputPathRequired": "请选择导出路径",
   "create.kdf.label": "密钥派生强度",

@@ -1,8 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { pickDirectory } from "../../api/native";
-import { isWebHost, toApiError } from "../../api/transport";
-import type { MountInfo, VaultSummary } from "../../api/types";
+import { getTransport, isWebHost, toApiError } from "../../api/transport";
+import type { MountCandidatesResult, MountInfo, VaultSummary } from "../../api/types";
 import { useI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
 import { useVaultsStore } from "../../stores/vaults";
@@ -26,18 +26,49 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
   const webHost = isWebHost();
   const mountVault = useVaultsStore((state) => state.mountVault);
   const [mountPoint, setMountPoint] = useState("");
+  const [candidates, setCandidates] = useState<MountCandidatesResult | null>(null);
+  const [customMode, setCustomMode] = useState(false);
   const [readOnly, setReadOnly] = useState(false);
   const [allowOther, setAllowOther] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    setMountPoint("");
+    setMountPoint(vault?.last_mount_point ?? "");
+    setCandidates(null);
+    setCustomMode(false);
     setReadOnly(false);
     setAllowOther(false);
     setError(null);
     setSubmitting(false);
-  }, [vault?.id]);
+    if (!vault) {
+      return;
+    }
+    let active = true;
+    void getTransport()
+      .call<MountCandidatesResult>("mount.candidates", { vault_id: vault.id })
+      .then((result) => {
+        if (!active) return;
+        setCandidates(result);
+        const preferred =
+          result.saved_mount_point || vault.last_mount_point || "";
+        if (preferred) {
+          setMountPoint(preferred);
+        } else if (result.candidates.length > 0) {
+          setMountPoint(result.candidates[0]);
+        } else {
+          setCustomMode(true);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setCandidates({ vault_id: vault.id, platform: "unknown", candidates: [] });
+        setCustomMode(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [vault?.id, vault?.last_mount_point]);
 
   if (!vault) {
     return null;
@@ -102,26 +133,65 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
           }
           error={error ?? undefined}
         >
-          <div className="input-group">
-            <input
+          {candidates === null ? (
+            <select id="mount-point" className="select" disabled value="">
+              <option value="">{t("common.loading")}</option>
+            </select>
+          ) : !customMode && candidates.candidates.length > 0 ? (
+            <select
               id="mount-point"
-              className="input"
-              value={mountPoint}
-              autoFocus
-              aria-invalid={Boolean(error)}
-              onChange={(event) => setMountPoint(event.target.value)}
-              placeholder={
-                isWindows()
-                  ? t("fields.mountPointPlaceholderWin")
-                  : t("fields.mountPointPlaceholder")
-              }
-            />
-            {!webHost ? (
-              <Button variant="secondary" onClick={() => void browse()}>
-                {t("common.browse")}
-              </Button>
-            ) : null}
-          </div>
+              className="select"
+              value={candidates.candidates.includes(mountPoint) ? mountPoint : candidates.candidates[0]}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === "__custom__") {
+                  setCustomMode(true);
+                  setMountPoint("");
+                } else {
+                  setMountPoint(value);
+                }
+              }}
+            >
+              {candidates.candidates.map((item) => (
+                <option key={item} value={item}>
+                  {item}
+                </option>
+              ))}
+              <option value="__custom__">{t("fields.mountPointCustom")}</option>
+            </select>
+          ) : (
+            <div className="input-group">
+              <input
+                id="mount-point"
+                className="input"
+                value={mountPoint}
+                autoFocus
+                aria-invalid={Boolean(error)}
+                onChange={(event) => setMountPoint(event.target.value)}
+                placeholder={
+                  isWindows()
+                    ? t("fields.mountPointPlaceholderWin")
+                    : t("fields.mountPointPlaceholder")
+                }
+              />
+              {candidates.candidates.length > 0 ? (
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setCustomMode(false);
+                    setMountPoint(candidates.candidates[0]);
+                  }}
+                >
+                  {t("fields.mountPointChoose")}
+                </Button>
+              ) : null}
+              {!webHost ? (
+                <Button variant="secondary" onClick={() => void browse()}>
+                  {t("common.browse")}
+                </Button>
+              ) : null}
+            </div>
+          )}
         </Field>
         <label className="checkbox-row">
           <input

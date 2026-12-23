@@ -219,6 +219,7 @@ fn build_router(state: Arc<WebState>) -> Router {
             post(api::key_change_password),
         )
         .route("/api/mounts", get(api::mount_list).post(api::mount_mount))
+        .route("/api/mounts/candidates", get(api::mount_candidates))
         .route(
             "/api/mounts/{id}",
             axum::routing::delete(api::mount_unmount),

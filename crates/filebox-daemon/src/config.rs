@@ -152,6 +152,8 @@ pub struct VaultRecord {
     pub created_at: String,
     #[serde(default)]
     pub last_mounted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_mount_point: Option<String>,
     #[serde(default)]
     pub remember_in_keyring: bool,
 }
@@ -267,6 +269,7 @@ mod tests {
                 storage_path: "/tmp/work".into(),
                 created_at: "2026-12-22T08:00:00Z".into(),
                 last_mounted_at: None,
+                last_mount_point: None,
                 remember_in_keyring: false,
             }],
         };

@@ -101,6 +101,8 @@ const enUS: Record<MessageKey, string> = {
   "fields.passphraseRequired": "Please enter a recovery passphrase",
   "fields.passphraseMismatch": "Recovery passphrases do not match",
   "fields.passphraseTooShort": "Recovery passphrase must be at least 8 characters",
+  "fields.mountPointCustom": "Custom path…",
+  "fields.mountPointChoose": "Choose from list",
   "fields.mountPointRequired": "Please enter a mount point",
   "fields.outputPathRequired": "Please choose an output path",
   "create.kdf.label": "Key derivation strength",

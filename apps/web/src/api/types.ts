@@ -22,6 +22,14 @@ export interface VaultSummary {
   created_at: string;
   locked: boolean;
   mounts: MountInfo[];
+  last_mount_point?: string | null;
+}
+
+export interface MountCandidatesResult {
+  vault_id: string;
+  platform: string;
+  saved_mount_point?: string | null;
+  candidates: string[];
 }
 
 export interface VaultStatusResult {
