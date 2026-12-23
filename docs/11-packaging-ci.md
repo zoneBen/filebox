@@ -214,11 +214,14 @@ filebox_<version>_linux_<arch>/
 - 安装内容：
   - `FileBox.exe`（Tauri 桌面外壳，托盘）；
   - `fileboxd.exe`、`fileboxctl.exe`（Tauri `externalBin` sidecar，放在安装目录）；
-  - WebView2（Windows 10/11 通常已内置；NSIS 可配置 bootstrapper 或提示安装）；
+  - `dokan\Dokan_x64.msi`（官方 Dokany v2.3.1.1000 x64 安装包，固定版本与 SHA256，构建前由 `scripts/prepare-dokan.ps1` 下载校验）及 `dokan\license.lgpl.txt`、`dokan\license.mit.txt`；
+  - MSVC 运行库 DLL（`bundleVCRuntime: true`，如 `vcruntime140.dll`、`msvcp140.dll`，随应用目录安装，干净系统无需另装 VC++ Redistributable）；
+  - WebView2：使用 `downloadBootstrapper` 模式，**不内嵌**运行时（保持安装包小巧）；Windows 10/11 通常已内置，缺失时安装器联网下载 bootstrapper 引导安装；
   - 许可证、README；开始菜单快捷方式；可选桌面快捷方式。
 - 默认目录：程序 `%LOCALAPPDATA%\Programs\FileBox\`（per-user，无需管理员）；数据根 `%LOCALAPPDATA%\FileBox\`（`config\ logs\ data\ run\`）。
 - 自启动：安装器默认创建当前用户登录自启动项（启动 `FileBox.exe` 托盘，其负责启动 daemon）；可在设置中关闭；安装器/设置提供“仅启动 daemon”说明。
-- Dokan 驱动：安装器与首次挂载时检测 Dokan2 是否已安装；未安装则提示下载/安装（需要管理员权限），v1 不静默捆绑驱动。
+- Dokan 驱动：安装器内置官方 Dokan2 MSI，安装时检测 `%SystemRoot%\System32\drivers\dokan2.sys` 与 `System32\dokan2.dll`；缺失时在 `NSIS_HOOK_POSTINSTALL` 中询问是否安装（可跳过；仅此步骤通过 PowerShell `Start-Process -Verb RunAs` 提权，安装器本身仍为当前用户安装无需管理员），静默安装参数 `msiexec /i ... /qn /norestart`；驱动安装完成可能要求重启。应用内「挂载」页与挂载对话框同样提供“安装 Dokan2 驱动”按钮（`mount_driver_status` / `install_mount_driver` Tauri 命令，安装前校验 MSI SHA256 并等待 msiexec 退出码）。卸载 FileBox 不卸载 Dokan 驱动。
+- `fileboxd.exe` 通过 MSVC delay-load 延迟加载 `dokan2.dll`（`/DELAYLOAD:dokan2.dll` + `delayimp.lib`），未安装 Dokan2 时守护进程仍可启动，保险箱、Web UI 与云同步正常工作，仅挂载在缺少驱动文件时返回 `MOUNT_DRIVER_MISSING`。
 - 代码签名：正式发布对 `FileBox.exe` 与安装包签名（可选，密钥通过 GitHub Secrets 提供给 CI）；未配置签名时跳过并记录警告，不影响构建产物。
 - 卸载：NSIS 注销自启动、停止 daemon（若由安装器启动为独立进程则提示）、可选保留/删除 `%LOCALAPPDATA%\FileBox\` 数据（默认保留并提示）。
 
@@ -300,7 +303,7 @@ prepare (版本/元数据)
 ### 5.6 `build-windows-exe`
 
 - `runs-on: windows-latest`。
-- 安装 Rust MSVC、Node/pnpm；前端 `pnpm build`；`cargo build --release` 构建 `fileboxd.exe`、`fileboxctl.exe`；Tauri CLI 构建 NSIS 安装包（`pnpm tauri build` 或 `cargo tauri build`，配置 `externalBin` 打包 sidecar）。
+- 安装 Rust MSVC、Node/pnpm；前端 `pnpm build`；运行 `pwsh -File scripts/prepare-dokan.ps1` 下载并校验 Dokan2 MSI 到 `apps/desktop/src-tauri/resources/dokan/`；`cargo build --release` 构建 `fileboxd.exe`、`fileboxctl.exe`；Tauri CLI 构建 NSIS 安装包（`pnpm tauri build` 或 `cargo tauri build`，配置 `externalBin` 打包 sidecar、`resources` 打包 Dokan2 MSI 与许可文本）。
 - 代码签名（可选，有 Secrets 时执行）：对 exe 与安装包签名（`signtool`）；未配置跳过。
 - 产物重命名 `FileBox_<version>_x64-setup.exe`，上传 artifact；Windows 版本资源（文件版本/产品版本）使用 tag 版本。
 
@@ -358,7 +361,8 @@ prepare (版本/元数据)
 
 - 根目录包含 `README.md`、`USER-GUIDE` 来源 `docs/12-user-manual.md`、`SECURITY.md`、`LICENSE`、`LICENSE-MIT`、`LICENSE-APACHE` 与 `CHANGELOG.md`；tar.gz 打包脚本会复制 README/许可证/USER-GUIDE/SECURITY。
 - Windows Tauri 配置 `bundle.externalBin = ["binaries/fileboxd", "binaries/fileboxctl"]`，构建前由 `scripts/prepare-desktop-sidecars.ps1`（或 `.sh`）把根 workspace 的 release 二进制复制为带目标三元组后缀的 sidecar；安装后与 `FileBox.exe` 同目录，桌面外壳可直接通过兄弟路径拉起 `fileboxd.exe`。
-- NSIS 当前用户安装通过 `apps/desktop/src-tauri/nsis/hooks.nsh` 的 `NSIS_HOOK_POSTINSTALL` / `NSIS_HOOK_PREUNINSTALL` 写入/删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `FileBox` 项；不需要管理员权限，卸载时清理。
+- NSIS 当前用户安装通过 `apps/desktop/src-tauri/nsis/hooks.nsh` 的 `NSIS_HOOK_POSTINSTALL` / `NSIS_HOOK_PREUNINSTALL` 写入/删除 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 的 `FileBox` 项；安装器本身不需要管理员权限（仅内置 Dokan2 驱动安装步骤按需弹出 UAC），卸载时清理。
 - CI 工作流 `.github/workflows/ci.yml`：前端构建/测试 + Linux/Windows 的 clippy 与 `cargo test --workspace`；release 工作流改用 pnpm 12 以匹配锁文件与构建脚本策略。
 - `deny.toml` 与 `scripts/security-audit.sh` 提供依赖/许可证/广告审查与生产代码调试输出检查；发布前需执行并归档结果（见 [13-security-review.md](13-security-review.md)、[14-release-checklist.md](14-release-checklist.md)）。
+- Windows 挂载驱动打包与延迟加载：`apps/desktop/src-tauri/resources/dokan/` 存放官方 `Dokan_x64.msi`（v2.3.1.1000，gitignore，由 `scripts/prepare-dokan.ps1` 下载并按 SHA256 `69ff8cb3...dcbf5465` 校验）与 `license.lgpl.txt`/`license.mit.txt`；Tauri `bundle.resources` 将其安装到 `$INSTDIR\dokan\`。`hooks.nsh` 在安装后提示提权安装驱动，应用内 `dokan.rs` 提供 `mount_driver_status`/`install_mount_driver` 命令；`crates/filebox-mount-win/build.rs` 与 `crates/filebox-daemon/build.rs` 为各自链接目标启用 `/DELAYLOAD:dokan2.dll`，确保未安装驱动时守护进程可启动。Dokany 2.3.1 与 `dokan` crate 使用的 2.0.6 头文件 ABI 兼容（结构体布局未变，新增导出不影响）；若升级 MSI 版本需同步更新脚本、`dokan.rs` 中的 SHA256 与文档并回归挂载冒烟测试。
 - 已知需要发布环境人工验证的项：旧 glibc 容器（CentOS 7 glibc 2.17 / Ubuntu 18.04 armhf）中 `rusqlite` bundled 与 `ring`（rustls）的交叉编译；GitHub 托管 Windows runner 无法替代真实 Dokan 挂载冒烟；NSIS 安装器签名与 WebView2 行为需在干净 VM 验证。

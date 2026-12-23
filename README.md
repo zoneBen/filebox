@@ -52,11 +52,12 @@ cargo build --release --locked -p filebox-daemon -p filebox-cli
 cargo test --workspace
 ```
 
-Windows 桌面安装包（需要 MSVC 工具链；Tauri sidecar 需先复制到 `apps/desktop/src-tauri/binaries/`）：
+Windows 桌面安装包（需要 MSVC 工具链；Tauri sidecar 需先复制到 `apps/desktop/src-tauri/binaries/`，并下载校验后的 Dokan2 驱动 MSI 到 `apps/desktop/src-tauri/resources/dokan/`）：
 
 ```powershell
 cargo build --release --locked -p filebox-daemon -p filebox-cli
 pwsh scripts/prepare-desktop-sidecars.ps1 -Profile release -Target x86_64-pc-windows-msvc
+pwsh scripts/prepare-dokan.ps1
 pnpm --dir apps/desktop install --frozen-lockfile
 pnpm --dir apps/desktop tauri build --bundles nsis
 # 产物：apps/desktop/src-tauri/target/release/bundle/nsis/*-setup.exe
@@ -90,7 +91,7 @@ fileboxctl web-url
 
 ### Windows
 
-运行 `FileBox_<version>_x64-setup.exe` 安装（当前用户安装，默认写入登录自启动项与开始菜单快捷方式）。安装前请先安装 [Dokan2 驱动](https://dokan-dev.github.io/) 以获得虚拟磁盘盘符功能；未安装驱动时仍可使用保险箱与 WebDAV/FTP/SFTP 同步。程序默认数据目录为 `%LOCALAPPDATA%\FileBox\`，安装目录为 `%LOCALAPPDATA%\Programs\FileBox\`。
+运行 `FileBox_<version>_x64-setup.exe` 安装（当前用户安装，默认写入登录自启动项与开始菜单快捷方式）。安装包内置官方的 Dokan2 驱动安装程序（Dokany v2.3.1，随包附带 LGPL/MIT 许可文本）：安装向导会提示是否安装驱动（需要管理员权限/UAC，可跳过）；未安装时可稍后在 FileBox 的「挂载」页点击「安装 Dokan2 驱动」一键安装。未安装驱动时仍可使用保险箱与 WebDAV/FTP/SFTP 同步。安装包不内嵌 WebView2 运行时：Windows 10/11 通常已自带，缺失时由安装器联网下载引导安装。程序默认数据目录为 `%LOCALAPPDATA%\FileBox\`，安装目录为 `%LOCALAPPDATA%\Programs\FileBox\`。
 
 ### CLI 常用命令
 

@@ -3,6 +3,7 @@ dist/
 node_modules/
 apps/desktop/src-tauri/gen/schemas/
 apps/desktop/src-tauri/binaries/
+apps/desktop/src-tauri/resources/dokan/*.msi
 apps/web/dist/
 .DS_Store
 Thumbs.db

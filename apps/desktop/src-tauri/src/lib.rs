@@ -1,6 +1,7 @@
 //! FileBox Tauri desktop shell.
 
 mod bridge;
+mod dokan;
 
 use std::sync::Arc;
 
@@ -9,8 +10,8 @@ use filebox_core::config::AppPaths;
 use filebox_ipc::IpcEndpoint;
 use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
-use tauri::Wry;
 use tauri::tray::TrayIconBuilder;
+use tauri::Wry;
 use tauri::{AppHandle, Manager, State};
 
 #[tauri::command]
@@ -55,7 +56,9 @@ fn open_path(path: String) -> Result<(), String> {
         }
         #[cfg(target_os = "macos")]
         {
-            std::process::Command::new("open").arg(candidate.as_os_str()).spawn()
+            std::process::Command::new("open")
+                .arg(candidate.as_os_str())
+                .spawn()
         }
         #[cfg(all(unix, not(target_os = "macos")))]
         {
@@ -186,7 +189,9 @@ pub fn run() {
             rpc_call,
             bridge_status,
             open_path,
-            set_tray_language
+            set_tray_language,
+            dokan::mount_driver_status,
+            dokan::install_mount_driver
         ])
         .run(tauri::generate_context!())
         .expect("error while running FileBox");

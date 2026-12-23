@@ -39,9 +39,10 @@
 
 ### Windows 10/11 x64
 
-- [ ] 安装 `FileBox_<version>_x64-setup.exe`（当前用户，无需管理员）；开始菜单/桌面快捷方式与卸载项存在；`HKCU\...\Run` 写入 FileBox；
-- [ ] 安装目录含 `FileBox.exe`、`fileboxd.exe`、`fileboxctl.exe`；启动托盘应用自动拉起 `fileboxd`；关闭窗口最小化到托盘；再次启动聚焦已有窗口；
-- [ ] 未安装 Dokan 时挂载给出驱动缺失指引；安装 Dokan2 后可挂载盘符、读写/重命名/删除/只读挂载/卸载；
+- [ ] 构建前 `pwsh -File scripts/prepare-dokan.ps1` 校验通过，安装包不含 WebView2 运行时（使用 `downloadBootstrapper`），体积增大约仅含官方 Dokan MSI；
+- [ ] 干净 Windows 10/11 x64 虚拟机（未安装 Dokan2）：安装 `FileBox_<version>_x64-setup.exe`（当前用户，无需管理员）；开始菜单/桌面快捷方式与卸载项存在；`HKCU\...\Run` 写入 FileBox；安装目录含 `FileBox.exe`、`fileboxd.exe`、`fileboxctl.exe`、`dokan\Dokan_x64.msi`、`dokan\license.*.txt`；安装时弹出现有驱动的安装询问（可跳过，UAC 取消后安装仍应继续完成）；
+- [ ] 跳过 Dokan 驱动后启动应用：`fileboxd` 能正常拉起（延迟加载不要求 `dokan2.dll`），创建/解锁保险箱、Web UI、同步可用；挂载给出驱动缺失指引；在「挂载」页点击「安装 Dokan2 驱动」完成 UAC 安装后可挂载盘符；
+- [ ] 已安装 Dokan2 的机器：安装器不再提示安装驱动；可挂载盘符、读写/重命名/删除/只读挂载/卸载；重启提示仅在 msiexec 返回 3010/1641 或检测到未就绪时出现；
 - [ ] 创建保险箱 → 导出 `.fbkey` → 导入恢复密钥到第二目录 → 解锁；Web UI 模式可通过 `fileboxctl web-url` 打开；
 - [ ] 添加 WebDAV / FTP / SFTP 目标（或本地模拟服务），验证双向及仅向上/向下方向与删除选项→ 保存并同步 → 远端只出现密文字节（不含明文、不含 `.filebox/vault.json`）→ 第二设备导入密钥并同步看到明文；
 - [ ] 卸载后 HKCU Run 项移除，`%LOCALAPPDATA%\FileBox\` 默认保留并提示。

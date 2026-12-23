@@ -67,6 +67,14 @@ impl DokanMount {
                 "empty Dokan mount point",
             ));
         }
+        if !driver_available() {
+            // Guard before touching the delay-loaded `dokan2.dll`: calling into
+            // DoKAN when the driver/DLL files are absent would trigger a
+            // delay-load failure exception instead of a clean error.
+            return Err(io::Error::other(
+                "Dokan2 driver is not installed (install Dokan2 2.x)",
+            ));
+        }
         ensure_dokan_init();
 
         let (setup_tx, setup_rx) = mpsc::channel::<Result<(), String>>();
@@ -227,7 +235,12 @@ mod tests {
     #[test]
     fn driver_check_reports_environment() {
         // Informational on developer machines; must not panic even if absent.
-        let _ = driver_available();
-        let _ = dokan_versions();
+        // `dokan_versions` calls into the delay-loaded `dokan2.dll`, so only
+        // invoke it when the driver files are actually present.
+        if driver_available() {
+            let (library, driver) = dokan_versions();
+            assert!(library > 0);
+            assert!(driver > 0);
+        }
     }
 }

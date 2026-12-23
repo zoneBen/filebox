@@ -512,6 +512,48 @@ textarea {
   color: var(--ink);
 }
 
+/* ---------- Mount driver banner ---------- */
+
+.driver-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 14px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: 12.5px;
+}
+
+.driver-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.driver-banner-copy strong {
+  font-size: 13px;
+  color: var(--ink);
+}
+
+.driver-banner-copy span {
+  color: var(--ink-muted);
+  line-height: 1.45;
+}
+
+.driver-banner-missing {
+  background: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.driver-banner-message {
+  flex-basis: 100%;
+  color: var(--ink-muted);
+}
+
 /* ---------- Badges ---------- */
 
 .badge {

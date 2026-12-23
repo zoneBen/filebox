@@ -213,6 +213,9 @@ jobs:
           pnpm --dir apps/desktop install --frozen-lockfile
           # Tauri's beforeBuildCommand runs the web build, which needs apps/web deps.
           pnpm --dir apps/web install --frozen-lockfile
+          # Download and SHA256-verify the pinned official Dokan2 driver MSI
+          # bundled as an installer resource for the mount driver.
+          pwsh -File scripts/prepare-dokan.ps1
           cargo build --release --locked -p filebox-daemon -p filebox-cli
           # Tauri sidecar binaries must carry the target triple suffix.
           pwsh -File scripts/prepare-desktop-sidecars.ps1 -Profile release -Target x86_64-pc-windows-msvc

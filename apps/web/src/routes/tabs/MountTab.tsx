@@ -6,6 +6,7 @@ import type { VaultSummary } from "../../api/types";
 import { Badge } from "../../components/ui/Badge";
 import { Button } from "../../components/ui/Button";
 import { DriveIcon, ExternalLinkIcon } from "../../components/ui/Icons";
+import { MountDriverBanner } from "../../components/mount/MountDriverBanner";
 import { useI18n } from "../../i18n";
 import { useUiStore } from "../../stores/ui";
 import { useVaultsStore } from "../../stores/vaults";
@@ -41,6 +42,7 @@ export function MountTab({ vault, onMount }: MountTabProps) {
 
   return (
     <div className="section-stack">
+      <MountDriverBanner showWhenInstalled />
       <section className="panel">
         <div className="panel-header">
           <div>

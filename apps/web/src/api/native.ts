@@ -3,6 +3,37 @@ import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialo
 
 import { isTauriRuntime } from "./ipc";
 
+export interface MountDriverStatus {
+  platform: string;
+  installed: boolean;
+  bundled: boolean;
+}
+
+export interface MountDriverInstallResult {
+  installed: boolean;
+  reboot_required: boolean;
+}
+
+/** Query Dokan2 status from the Tauri shell (null in browser/non-Tauri hosts). */
+export async function getMountDriverStatus(): Promise<MountDriverStatus | null> {
+  if (!isTauriRuntime()) {
+    return null;
+  }
+  try {
+    return await invoke<MountDriverStatus>("mount_driver_status");
+  } catch {
+    return null;
+  }
+}
+
+/** Install the bundled Dokan2 driver via a UAC prompt (Tauri desktop app). */
+export async function installMountDriver(): Promise<MountDriverInstallResult> {
+  if (!isTauriRuntime()) {
+    throw new Error("Mount driver installation is only available in the desktop app");
+  }
+  return invoke<MountDriverInstallResult>("install_mount_driver");
+}
+
 export async function pickDirectory(title: string): Promise<string | null> {
   if (!isTauriRuntime()) {
     return null;

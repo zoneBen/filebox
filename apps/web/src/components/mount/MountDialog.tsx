@@ -9,6 +9,7 @@ import { useVaultsStore } from "../../stores/vaults";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
+import { MountDriverBanner } from "./MountDriverBanner";
 
 interface MountDialogProps {
   vault: VaultSummary | null;
@@ -32,6 +33,7 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
   const [allowOther, setAllowOther] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [driverReady, setDriverReady] = useState(true);
 
   useEffect(() => {
     setMountPoint(vault?.last_mount_point ?? "");
@@ -41,6 +43,7 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
     setAllowOther(false);
     setError(null);
     setSubmitting(false);
+    setDriverReady(true);
     if (!vault) {
       return;
     }
@@ -83,6 +86,9 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!driverReady) {
+      return;
+    }
     const point = mountPoint.trim();
     if (!point) {
       setError(t("fields.mountPointRequired"));
@@ -121,6 +127,9 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
     <Dialog open={Boolean(vault)} title={t("mount.title")} onClose={onClose}>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
         <p className="muted">{t("mount.body")}</p>
+        <MountDriverBanner
+          onStatusChange={(status) => setDriverReady(!status || status.installed)}
+        />
         <Field
           label={t("fields.mountPoint")}
           htmlFor="mount-point"
@@ -219,7 +228,12 @@ export function MountDialog({ vault, onClose, onMounted }: MountDialogProps) {
           <Button variant="ghost" onClick={onClose} disabled={submitting}>
             {t("common.cancel")}
           </Button>
-          <Button type="submit" variant="primary" loading={submitting}>
+          <Button
+            type="submit"
+            variant="primary"
+            loading={submitting}
+            disabled={!driverReady}
+          >
             {submitting ? t("mount.submitting") : t("common.mount")}
           </Button>
         </div>

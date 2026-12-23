@@ -12,9 +12,12 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 - Tray menu follows the UI language (default Chinese, updates immediately when language changes in Settings); tray Quit now unmounts all active mounts and shuts down the daemon before exiting.
 - `vault.usage` fake/HTTP/RPC test coverage and sync direction planning tests.
 - Mount point selection defaults to a dropdown of available drive letters (Windows) / managed mount directory (Unix) via `mount.candidates`; the last successfully mounted path is saved per vault (`vaults.json` `last_mount_point`) and preselected next time. Busy mount points still report `MOUNT_POINT_BUSY` for the user to choose another option.
+- Windows installer now bundles the official Dokan2 driver (Dokany v2.3.1.1000 x64 MSI + LGPL/MIT license texts, pinned and SHA256-verified at build time via `scripts/prepare-dokan.ps1`); setup offers to install it with a UAC prompt, and the Mount tab / mount dialog provide an in-app "Install Dokan2 driver" button with integrity verification and reboot hints.
+- `fileboxd.exe` now delay-loads `dokan2.dll` (`/DELAYLOAD`), so the daemon starts and vaults/Web UI/sync work on machines where Dokan2 is not installed yet.
 
 ### Changed
 
+- Windows installer explicitly uses WebView2 `downloadBootstrapper` (runtime is not embedded; installer stays small, Windows 10/11 usually already has WebView2) and bundles the MSVC runtime DLLs (`bundleVCRuntime`) so a clean Windows install does not need the VC++ Redistributable.
 - Security tab redesigned into a single compact action list (change password, export recovery key, lock, remove) with dialogs instead of stacked inline forms.
 - Mount buttons are hidden on vault cards/header/overview/mount tab when the vault already has an active mount.
 - Recovery key export default filename and server-side default export path now use `<vault_id>.fbkey`.
