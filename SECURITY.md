@@ -14,7 +14,7 @@ We aim to acknowledge reports within 72 hours. Please avoid accessing data that 
 
 ## Supported Versions
 
-Only the latest 0.2.x release receives security fixes during the initial release phase.
+Only the latest 0.3.x release receives security fixes during the initial release phase.
 
 ## Security Design Summary
 

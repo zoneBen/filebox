@@ -830,7 +830,7 @@ checksum = "28dea519a9695b9977216879a3ebfddf92f1c08c05d984f8996aecd6ecdc811d"
 
 [[package]]
 name = "filebox-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "clap",
  "filebox-core",
@@ -847,7 +847,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "aes-siv",
@@ -871,7 +871,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-daemon"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "clap",
@@ -901,7 +901,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-ipc"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "filebox-core",
  "rustix",
@@ -915,7 +915,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-mount"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "filebox-core",
  "fs2",
@@ -927,7 +927,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-mount-fuse"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "filebox-core",
  "filebox-mount",
@@ -939,7 +939,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-mount-win"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "dokan",
  "dokan-sys",
@@ -954,7 +954,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-sync"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "axum",
@@ -982,7 +982,7 @@ dependencies = [
 
 [[package]]
 name = "filebox-web"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
