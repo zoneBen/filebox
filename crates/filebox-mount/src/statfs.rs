@@ -28,6 +28,7 @@ fn fallback() -> StatFs {
     }
 }
 
+#[cfg(windows)]
 fn from_byte_counts(total: u64, free: u64, available: u64) -> StatFs {
     const BSIZE: u64 = 4096;
     let blocks = total.div_ceil(BSIZE).max(1);
