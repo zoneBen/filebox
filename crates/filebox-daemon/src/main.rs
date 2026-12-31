@@ -91,6 +91,13 @@ async fn run(paths: AppPaths, endpoint: IpcEndpoint) -> std::io::Result<()> {
 
     let web_task = start_web_server(&state).await?;
 
+    // Trusted machines: unlock vaults with stored credentials and remount
+    // their last mount point in the background so startup is never blocked.
+    let auto_state = state.clone();
+    tokio::task::spawn_blocking(move || {
+        filebox_daemon::auto_start::auto_unlock_and_mount(&auto_state);
+    });
+
     let signal_state = state.clone();
     let signal_task = tokio::spawn(async move {
         wait_for_signal().await;

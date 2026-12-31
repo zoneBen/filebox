@@ -72,6 +72,7 @@ export interface ConfigGetResult {
   web_enabled: boolean;
   web_bind: string;
   web_port: number;
+  trust_this_machine: boolean;
 }
 
 export interface KdfParams {

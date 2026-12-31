@@ -16,12 +16,14 @@ All notable changes to FileBox are documented here. Format follows Keep a Change
 - Mount point selection defaults to a dropdown of available drive letters (Windows) / managed mount directory (Unix) via `mount.candidates`; the last successfully mounted path is saved per vault (`vaults.json` `last_mount_point`) and preselected next time. Busy mount points still report `MOUNT_POINT_BUSY` for the user to choose another option.
 - Windows installer now bundles the official Dokan2 driver (Dokany v2.3.1.1000 x64 MSI + LGPL/MIT license texts, pinned and SHA256-verified at build time via `scripts/prepare-dokan.ps1`); setup offers to install it with a UAC prompt, and the Mount tab / mount dialog provide an in-app "Install Dokan2 driver" button with integrity verification and reboot hints.
 - `fileboxd.exe` now delay-loads `dokan2.dll` (`/DELAYLOAD`), so the daemon starts and vaults/Web UI/sync work on machines where Dokan2 is not installed yet.
+- **Trust this machine** setting (Settings → 信任本机): when enabled, vault unlock passwords are stored in the local credential store (Windows Credential Manager service `filebox.vault`; fallback `<data>/vault_secrets.json`, 0600, on Unix/test homes) whenever a vault is created, imported or unlocked — including the unlock dialog's "remember password" checkbox, which now persists. On daemon startup (Windows login autostart via the tray shell, Linux systemd) matching vaults are unlocked automatically and remounted at their last successful mount point; startup work runs in the background and failures are logged per vault. Turning the setting off clears all stored vault passwords, removing a vault deletes its secret, and changing a password updates or drops the stored secret. Added `trust_this_machine` to `config.get`/`config.update` (and `/api/config`), Settings UI toggle with bilingual hint text, daemon restart/auto-unlock tests and frontend coverage.
 
 ### Changed
 
 - Windows installer explicitly uses WebView2 `downloadBootstrapper` (runtime is not embedded; installer stays small, Windows 10/11 usually already has WebView2) and bundles the MSVC runtime DLLs (`bundleVCRuntime`) so a clean Windows install does not need the VC++ Redistributable.
 - Security tab redesigned into a single compact action list (change password, export recovery key, lock, remove) with dialogs instead of stacked inline forms.
 - Mount buttons are hidden on vault cards/header/overview/mount tab when the vault already has an active mount.
+- Local VFS change events now use a 20-second debounce (was 3 seconds) before triggering an automatic sync run; continued edits restart the window so files are uploaded after changes settle instead of on every modification.
 - Recovery key export default filename and server-side default export path now use `<vault_id>.fbkey`.
 
 ### Fixed

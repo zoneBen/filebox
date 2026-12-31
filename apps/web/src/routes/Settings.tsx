@@ -34,6 +34,7 @@ function SettingsContent({
   const [webEnabled, setWebEnabled] = useState(config.web_enabled);
   const [webBind, setWebBind] = useState(config.web_bind);
   const [webPort, setWebPort] = useState(String(config.web_port));
+  const [trustMachine, setTrustMachine] = useState(config.trust_this_machine);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [ping, setPing] = useState<PingResult | null>(null);
@@ -80,6 +81,7 @@ function SettingsContent({
         web_enabled: webEnabled,
         web_bind: webBind.trim(),
         web_port: port,
+        trust_this_machine: trustMachine,
       });
       addToast({ level: "success", title: t("settings.saved") });
     } catch (err) {
@@ -215,6 +217,17 @@ function SettingsContent({
               />
               <span>{t("settings.webEnabled")}</span>
             </label>
+            <div className="form-stack">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={trustMachine}
+                  onChange={(event) => setTrustMachine(event.target.checked)}
+                />
+                <span>{t("settings.trustMachineEnabled")}</span>
+              </label>
+              <p className="field-hint">{t("settings.trustMachineHint")}</p>
+            </div>
             {saveError ? (
               <div className="form-error" role="alert">
                 {saveError}

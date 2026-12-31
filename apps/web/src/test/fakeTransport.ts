@@ -28,6 +28,7 @@ export function createFakeDaemon(initialVaults: VaultSummary[] = []) {
       web_enabled: true,
       web_bind: "127.0.0.1",
       web_port: 24119,
+      trust_this_machine: false,
     },
     appInfo: {
       version: "0.1.0",

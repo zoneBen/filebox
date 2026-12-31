@@ -451,3 +451,78 @@ async fn unknown_vault_and_mount_errors() {
 
     let _ = fixture.shutdown().await;
 }
+
+#[tokio::test]
+async fn trust_this_machine_unlocks_vaults_on_startup() {
+    let mut fixture = DaemonFixture::start().await;
+    let storage = fixture.temp.path().join("vault-trust");
+    let summary = fixture.create_vault("Trusted", storage).await;
+
+    // Default: trust is off, so a restart leaves the vault locked.
+    let config: ConfigGetResult = fixture.client.call(CONFIG_GET).await.unwrap();
+    assert!(!config.trust_this_machine);
+    let home = fixture.home.clone();
+    let temp = fixture.shutdown().await;
+    let mut restarted = DaemonFixture::start_at(temp, home).await;
+    filebox_daemon::auto_start::auto_unlock_and_mount(&restarted.state);
+    let list: Vec<VaultSummary> = restarted.client.call(VAULT_LIST).await.unwrap();
+    assert!(list[0].locked);
+
+    // Explicit "remember" on unlock stores the password for the next start.
+    let _: Value = restarted
+        .client
+        .call_with_params(VAULT_LOCK, &json!({"vault_id": summary.id}))
+        .await
+        .unwrap();
+    let _: VaultUnlockResult = restarted
+        .client
+        .call_with_params(
+            VAULT_UNLOCK,
+            &json!({"vault_id": summary.id, "password": "test-password", "remember": true}),
+        )
+        .await
+        .unwrap();
+    let home = restarted.home.clone();
+    let temp = restarted.shutdown().await;
+    let mut restarted = DaemonFixture::start_at(temp, home).await;
+    filebox_daemon::auto_start::auto_unlock_and_mount(&restarted.state);
+    let list: Vec<VaultSummary> = restarted.client.call(VAULT_LIST).await.unwrap();
+    assert!(!list[0].locked);
+
+    // Turning trust off clears stored passwords; the next start stays locked.
+    let updated: ConfigGetResult = restarted
+        .client
+        .call_with_params(CONFIG_UPDATE, &json!({"trust_this_machine": false}))
+        .await
+        .unwrap();
+    assert!(!updated.trust_this_machine);
+    let home = restarted.home.clone();
+    let temp = restarted.shutdown().await;
+    let mut restarted = DaemonFixture::start_at(temp, home).await;
+    filebox_daemon::auto_start::auto_unlock_and_mount(&restarted.state);
+    let list: Vec<VaultSummary> = restarted.client.call(VAULT_LIST).await.unwrap();
+    assert!(list[0].locked);
+
+    // With trust on, unlocking stores the password and startup unlocks it.
+    let updated: ConfigGetResult = restarted
+        .client
+        .call_with_params(CONFIG_UPDATE, &json!({"trust_this_machine": true}))
+        .await
+        .unwrap();
+    assert!(updated.trust_this_machine);
+    let _: VaultUnlockResult = restarted
+        .client
+        .call_with_params(
+            VAULT_UNLOCK,
+            &json!({"vault_id": summary.id, "password": "test-password"}),
+        )
+        .await
+        .unwrap();
+    let home = restarted.home.clone();
+    let temp = restarted.shutdown().await;
+    let mut restarted = DaemonFixture::start_at(temp, home).await;
+    filebox_daemon::auto_start::auto_unlock_and_mount(&restarted.state);
+    let list: Vec<VaultSummary> = restarted.client.call(VAULT_LIST).await.unwrap();
+    assert!(!list[0].locked);
+    let _ = restarted.shutdown().await;
+}

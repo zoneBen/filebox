@@ -26,6 +26,7 @@ use crate::error::DaemonError;
 use crate::mount_manager::{mount_platform, serial_from_vault_id, MountManager};
 use crate::state::AppState;
 use crate::sync_manager::{self, DaemonVfsSink};
+use crate::vault_secret;
 
 /// Dispatch an RPC request to its handler and build a response.
 pub fn dispatch(state: &Arc<AppState>, request: &RpcRequest) -> RpcResponse {
@@ -252,6 +253,8 @@ fn handle_vault_create(
     };
     let session = VaultManager::create(&storage, &params.password, options)?;
     let summary = register_created_vault(state, session, params.name, storage)?;
+    let trust = state.config_snapshot().general.trust_this_machine;
+    persist_vault_password(state, &summary.id, &params.password, trust);
     to_json(&summary)
 }
 
@@ -360,6 +363,8 @@ fn handle_vault_import(
     }
     let session = import_result?;
     let summary = register_created_vault(state, session, params.name, storage)?;
+    let trust = state.config_snapshot().general.trust_this_machine;
+    persist_vault_password(state, &summary.id, &params.new_password, trust);
     to_json(&summary)
 }
 
@@ -392,11 +397,13 @@ fn handle_vault_unlock(
     state.events.publish(
         EVENT_VAULT,
         &VaultEvent {
-            vault_id: params.vault_id,
+            vault_id: params.vault_id.clone(),
             state: "unlocked".to_string(),
             error: None,
         },
     );
+    let persist = params.remember || state.config_snapshot().general.trust_this_machine;
+    persist_vault_password(state, &params.vault_id, &params.password, persist);
     to_json(&VaultUnlockResult { mountable: true })
 }
 
@@ -464,6 +471,13 @@ fn handle_vault_remove(
         return Err(err);
     }
     drop(vaults);
+    if let Err(err) = vault_secret::delete_password(&state.paths, &params.vault_id) {
+        tracing::warn!(
+            vault_id = %params.vault_id,
+            error = %err,
+            "failed to remove stored vault password"
+        );
+    }
     if params.delete_data {
         std::fs::remove_dir_all(&record.storage_path)?;
     }
@@ -600,6 +614,16 @@ fn handle_mount_candidates(
 }
 
 fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, DaemonError> {
+    let info = mount_vault(state, params)?;
+    to_json(&info)
+}
+
+/// Mount a vault for `params`; acquires the admin lock internally so startup
+/// auto-mount and `mount.mount` share identical validation and event handling.
+pub(crate) fn mount_vault(
+    state: &Arc<AppState>,
+    params: MountParams,
+) -> Result<MountInfo, DaemonError> {
     let _admin = lock_admin(state);
     let config = state
         .config
@@ -689,7 +713,7 @@ fn handle_mount(state: &Arc<AppState>, params: MountParams) -> Result<Value, Dae
             error: None,
         },
     );
-    to_json(&info)
+    Ok(info)
 }
 
 fn handle_unmount(state: &Arc<AppState>, params: MountIdParams) -> Result<Value, DaemonError> {
@@ -812,14 +836,24 @@ fn handle_key_change_password(
     params: KeyChangePasswordParams,
 ) -> Result<Value, DaemonError> {
     let _admin = lock_admin(state);
-    let storage = {
+    let (storage, remembered) = {
         let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
         let Some(record) = vaults.record(&params.vault_id) else {
             return Err(DaemonError::business("NOT_FOUND", "vault not found"));
         };
-        PathBuf::from(&record.storage_path)
+        (
+            PathBuf::from(&record.storage_path),
+            record.remember_in_keyring,
+        )
     };
     VaultManager::change_password(&storage, &params.old_password, &params.new_password)?;
+    let trust = state.config_snapshot().general.trust_this_machine;
+    persist_vault_password(
+        state,
+        &params.vault_id,
+        &params.new_password,
+        trust || remembered,
+    );
     Ok(json!({}))
 }
 
@@ -836,10 +870,86 @@ fn handle_config_update(
         filebox_web::parse_loopback_bind(bind).map_err(DaemonError::InvalidParams)?;
     }
     let _admin = lock_admin(state);
-    let mut config = state.config.write().unwrap_or_else(|e| e.into_inner());
-    apply_config_update(&mut config, &params);
-    config.save(&state.paths)?;
-    to_json(&config.to_get_result())
+    let view = {
+        let mut config = state.config.write().unwrap_or_else(|e| e.into_inner());
+        apply_config_update(&mut config, &params);
+        config.save(&state.paths)?;
+        config.to_get_result()
+    };
+    if params.trust_this_machine == Some(false) {
+        clear_stored_vault_passwords(state);
+    }
+    to_json(&view)
+}
+
+/// Store or remove the vault unlock password and keep the registry's
+/// `remember_in_keyring` flag in sync with what is actually persisted.
+fn persist_vault_password(state: &AppState, vault_id: &str, password: &str, persist: bool) {
+    let stored = if persist {
+        match vault_secret::store_password(&state.paths, vault_id, password) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(
+                    vault_id = %vault_id,
+                    error = %err,
+                    "failed to store vault password on this machine"
+                );
+                false
+            }
+        }
+    } else {
+        if let Err(err) = vault_secret::delete_password(&state.paths, vault_id) {
+            tracing::warn!(
+                vault_id = %vault_id,
+                error = %err,
+                "failed to remove stored vault password"
+            );
+        }
+        false
+    };
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(record) = vaults.record_mut(vault_id) {
+        if record.remember_in_keyring != stored {
+            record.remember_in_keyring = stored;
+            if let Err(err) = vaults.save(&state.paths) {
+                tracing::warn!(error = %err, "failed to persist vault registry");
+            }
+        }
+    }
+}
+
+/// Revoke "trust this machine": drop every stored vault password and flag.
+fn clear_stored_vault_passwords(state: &AppState) {
+    let ids: Vec<String> = {
+        let vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+        vaults
+            .records
+            .iter()
+            .map(|record| record.id.clone())
+            .collect()
+    };
+    for vault_id in &ids {
+        if let Err(err) = vault_secret::delete_password(&state.paths, vault_id) {
+            tracing::warn!(
+                vault_id = %vault_id,
+                error = %err,
+                "failed to clear stored vault password"
+            );
+        }
+    }
+    let mut vaults = state.vaults.lock().unwrap_or_else(|e| e.into_inner());
+    let mut changed = false;
+    for record in &mut vaults.records {
+        if record.remember_in_keyring {
+            record.remember_in_keyring = false;
+            changed = true;
+        }
+    }
+    if changed {
+        if let Err(err) = vaults.save(&state.paths) {
+            tracing::warn!(error = %err, "failed to persist vault registry");
+        }
+    }
 }
 
 fn apply_config_update(config: &mut AppConfig, params: &ConfigUpdateParams) {
@@ -866,6 +976,9 @@ fn apply_config_update(config: &mut AppConfig, params: &ConfigUpdateParams) {
     }
     if let Some(port) = params.web_port {
         config.web.port = port;
+    }
+    if let Some(trust) = params.trust_this_machine {
+        config.general.trust_this_machine = trust;
     }
 }
 
@@ -1126,6 +1239,7 @@ mod tests {
                 web_enabled: Some(false),
                 web_bind: Some("127.0.0.2".into()),
                 web_port: Some(25000),
+                trust_this_machine: Some(true),
             },
         );
         let view = config.to_get_result();
@@ -1137,6 +1251,7 @@ mod tests {
         assert!(!view.web_enabled);
         assert_eq!(view.web_bind, "127.0.0.2");
         assert_eq!(view.web_port, 25000);
+        assert!(view.trust_this_machine);
     }
 
     #[test]

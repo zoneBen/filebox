@@ -267,6 +267,10 @@ pub struct ConfigGetResult {
     pub web_enabled: bool,
     pub web_bind: String,
     pub web_port: u16,
+    /// Persist vault unlock passwords on this machine and auto-unlock/remount
+    /// vaults when the daemon starts.
+    #[serde(default)]
+    pub trust_this_machine: bool,
 }
 
 /// `config.update` params (partial update).
@@ -288,6 +292,8 @@ pub struct ConfigUpdateParams {
     pub web_bind: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_this_machine: Option<bool>,
 }
 
 /// Reusable sync account (backend endpoint and credentials, no secrets here).

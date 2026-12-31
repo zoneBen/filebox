@@ -46,6 +46,9 @@ pub struct GeneralConfig {
     pub minimize_to_tray: bool,
     pub log_level: String,
     pub attr_ttl_ms: u64,
+    /// Trust this machine: persist vault passwords in the local credential
+    /// store and auto-unlock/remount vaults when the daemon starts.
+    pub trust_this_machine: bool,
 }
 
 impl Default for GeneralConfig {
@@ -56,6 +59,7 @@ impl Default for GeneralConfig {
             minimize_to_tray: true,
             log_level: "info".to_string(),
             attr_ttl_ms: 1000,
+            trust_this_machine: false,
         }
     }
 }
@@ -139,6 +143,7 @@ impl AppConfig {
             web_enabled: self.web.enabled,
             web_bind: self.web.bind.clone(),
             web_port: self.web.port,
+            trust_this_machine: self.general.trust_this_machine,
         }
     }
 }

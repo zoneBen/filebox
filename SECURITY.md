@@ -23,13 +23,13 @@ Only the latest 0.2.x release receives security fixes during the initial release
 - Master key: 256-bit OS CSPRNG; stored only encrypted by an Argon2id-derived KEK in `vault.json` (or imported from a `.fbkey` recovery key).
 - Subkeys derived with HKDF-SHA256 domain-separated per purpose; file content uses AES-256-GCM with format-v2 per-chunk nonces (`file_id prefix || chunk_index || fresh random seq`) and header/index AAD; legacy v1 files remain readable and are upgraded in place on first write; file names use AES-256-SIV with directory-id AD; headers and directory metadata authenticated with HMAC-SHA256 (truncated tag).
 - Secret key types (`MasterKey`, `Subkeys`, key derivation outputs, plaintext chunk buffers) are wrapped in `zeroize::Zeroizing` and never implement `Clone` / redacted `Debug`.
-- Memory limitation: passwords typed into the browser/CLI/daemon and serialized JSON-RPC frames exist in process memory as ordinary strings during a request. The daemon does not persist plaintext passwords; optionally "remember password" is not yet wired to a system keyring (see Known Limitations).
+- Memory limitation: passwords typed into the browser/CLI/daemon and serialized JSON-RPC frames exist in process memory as ordinary strings during a request. By default the daemon does not persist plaintext passwords; with the opt-in "Trust this machine" setting (or the per-unlock "remember password" checkbox) the unlock password — never the master key — is stored in the local credential store (Windows Credential Manager service `filebox.vault`; a 0600 `<data>/vault_secrets.json` fallback on Unix/test homes). Turning the setting off deletes all stored vault passwords; vault removal and password changes update or delete the stored secret.
 
 ### Local Storage & Permissions
 
 - No plaintext is ever written to the ciphertext vault directory; internal metadata lives in `.filebox/` and `.filebox-dir`.
 - Plaintext names reject `.`/`..`, `/`, NUL, `.filebox`, `.filebox-dir`, empty components and >174 UTF-8 bytes; the sync layer rejects absolute/`..`/backslash/NUL relative paths and skips symlinks.
-- Unix directories: `config/` and `data/` are `0700`, `logs/` and `run/` `0750`; `web.token` and `credentials.json` are written atomically with `0600`; IPC socket is `0660` owned by the `filebox` group.
+- Unix directories: `config/` and `data/` are `0700`, `logs/` and `run/` `0750`; `web.token`, `credentials.json` and `vault_secrets.json` are written atomically with `0600`; IPC socket is `0660` owned by the `filebox` group.
 - Windows named pipe access relies on the per-user pipe name derived from user/domain and the process's default pipe security descriptor.
 
 ### IPC & Web UI
@@ -49,7 +49,7 @@ Only the latest 0.2.x release receives security fixes during the initial release
 
 ## Known Limitations & Hardening Notes
 
-- **System keyring**: sync account credentials use Windows Credential Manager (`filebox.sync`) on Windows installs; Unix/non-keyring environments fall back to `<data>/credentials.json` (0600). Protect any fallback file and prefer dedicated low-privilege accounts. Legacy `credentials.json` entries migrate into the keyring and are cleared from the file on Windows.
+- **System keyring**: sync account credentials use Windows Credential Manager (`filebox.sync`) on Windows installs; Unix/non-keyring environments fall back to `<data>/credentials.json` (0600). Vault unlock passwords saved via "Trust this machine" (or the "remember password" unlock option) use Windows Credential Manager service `filebox.vault` on Windows installs and fall back to `<data>/vault_secrets.json` (0600) on Unix/test homes; anyone who can read that fallback file or run as the same OS user can unlock the vaults, so prefer the Windows keyring and restrict permissions. Protect any fallback file and prefer dedicated low-privilege accounts. Legacy `credentials.json` entries migrate into the keyring and are cleared from the file on Windows.
 - **New password policy**: new vault passwords/recovery passphrases require at least 8 characters and at most 1024 bytes (legacy short passwords still unlock existing vaults); Argon2id parameters are capped at m=1 GiB, t=16, p=16 (default 64 MiB, t=3, p=1).
 - **Metadata / truncation**: ciphertext lengths leak approximate plaintext size and mtimes are not hidden; whole-file truncation at chunk boundaries is not fully detectable in the self-contained file format (documented boundary; sync baselines help detect divergence).
 - **Plaintext memory**: Rust `String` values for passwords in request parameters are not guaranteed to be wiped immediately; master keys and cryptographic buffers are zeroized.

@@ -250,7 +250,7 @@ crates/filebox-daemon/src/
 └── error.rs               # DaemonError → JSON-RPC 错误码/kind 映射
 ```
 
-> M3 已实现：vault/mount/key/config/system/events 方法；`sync.*` 同步方法与 `remember` keyring 持久化分别在 M5 / 后续安全加固中接入。
+> M3 已实现：vault/mount/key/config/system/events 方法；`sync.*` 同步方法与本机凭据库持久化（同步账户凭据与“信任本机”保险箱密码）均已接入（`auto_start.rs` 负责启动时自动解锁并挂载上次的盘符/挂载点）。
 
 ## 10. crates/filebox-cli
 

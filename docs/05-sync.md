@@ -26,7 +26,7 @@
 
 1. **手动**：GUI 点击“立即同步”或 `fileboxctl sync run`。
 2. **定时**：默认每 5 分钟（可配 `interval_secs`，0 表示关闭）。
-3. **本地变更事件**：VFS 写入/删除/重命名后 daemon 发出 `PathChanged`；同步调度器 3 秒防抖后触发增量扫描（v1 可退化为全量扫描 + hash 缓存优化，见 §6）。
+3. **本地变更事件**：VFS 写入/删除/重命名后 daemon 发出 `PathChanged`；同步调度器 20 秒防抖后触发增量扫描（持续修改会重置计时，v1 可退化为全量扫描 + hash 缓存优化，见 §6）。
 4. **网络恢复**：daemon 检测网络变化/上次失败后按指数退避重试（5s → 10s → … → 5min 上限）。
 5. **启动时**：daemon 启动且 vault 解锁后执行一次同步（可配置）。
 
@@ -335,7 +335,7 @@ crates/filebox-sync/
 
 - 目标注册表 `<home>/config/sync_targets.json`；凭据当前实现写入 `<home>/data/credentials.json`（原子写，Unix 0600；**系统 keyring 接入留待 M6 安全加固**，接口层已隔离在 `CredentialsFile`）。RPC 结果仅返回 `has_secret` 与非敏感 `config`（url/username 等），永不回传密码/token。
 - RPC：`sync.targets.list`（按 `vault_id` 过滤，返回记录+运行状态）、`sync.target.add/update/remove`、`sync.target.test`（实时 ping 返回 `{ok,latency_ms,message?}`）、`sync.run`（排队/运行中合并）、`sync.pause`/`sync.resume`、`sync.status`、`sync.conflicts.list`（读状态库，Unix 时间转 RFC3339）。HTTP API（`filebox-web`）对应 `/api/sync/targets...` 路由。
-- 每个目标一个后台 worker（`Weak<AppState>`，随 daemon 启动）：手动 Run 立即执行；定时按 `interval_secs`（0 关闭）；挂载 VFS 的 `VfsEventSink` 将本地路径变更防抖 3 秒后触发；`auto_sync=false`/`paused=true` 时不自动触发（手动 Run 仍可执行）；Resume 立即触发一次；运行期间新触发在轮次结束后合并为一次重跑。状态机 `idle/queued/running/error` + `phase/progress/result/error/paused`，阶段与完成/失败发布 `event.sync`，冲突发布 `event.conflict`；错误日志仅记录目标 id/路径/错误文本，不记录凭据。
+- 每个目标一个后台 worker（`Weak<AppState>`，随 daemon 启动）：手动 Run 立即执行；定时按 `interval_secs`（0 关闭）；挂载 VFS 的 `VfsEventSink` 将本地路径变更防抖 20 秒后触发（持续变更会重置计时）；`auto_sync=false`/`paused=true` 时不自动触发（手动 Run 仍可执行）；Resume 立即触发一次；运行期间新触发在轮次结束后合并为一次重跑。状态机 `idle/queued/running/error` + `phase/progress/result/error/paused`，阶段与完成/失败发布 `event.sync`，冲突发布 `event.conflict`；错误日志仅记录目标 id/路径/错误文本，不记录凭据。
 - 删除保险箱前若仍有同步目标会被拒绝（`VAULT_HAS_SYNC_TARGETS`）；删除目标可选择同时删除状态库（含 -wal/-shm）。
 - 当前限制：启动后首次定时同步按 `interval_secs` 计时（不额外立即全量同步；GUI 保存时默认“保存后立即同步”）；远端残留的过期 `.filebox-part` 会扫描时忽略但尚未自动清理超过 24h 的旧临时文件。
 

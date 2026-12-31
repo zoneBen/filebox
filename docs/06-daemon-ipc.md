@@ -21,7 +21,7 @@
 2. 初始化 tracing 日志（滚动文件 + stderr 控制台，格式带时间/模块/级别；敏感字段脱敏）。
 3. 加载全局配置 `config.toml`（不存在则创建默认）；加载 vault 注册表。
 4. 启动 IPC 监听（单实例锁：锁文件/命名互斥量，重复启动检测并退出）；按配置启动内置 Web 服务（`filebox-web`，默认 `127.0.0.1:24119`），若未生成 Web token 则首次启动生成并写入 `config/web.token`（0600）。
-5. 可选自动解锁：默认**不**持久化密码；若配置了自动挂载且系统 keyring 存有已授权凭据（用户显式勾选“记住密码”），则解锁并恢复挂载/同步。
+5. 可选自动解锁：默认**不**持久化密码；开启 `general.trust_this_machine`（设置页“信任本机”）或在解锁时勾选“记住密码”后，解锁密码保存在本机凭据库，daemon 启动时在后台自动解锁这些保险箱并挂载其 `last_mount_point`（上次成功挂载的盘符/挂载点）；挂载失败仅记录告警，不阻断启动与其它保险箱。
 6. 订阅系统信号（SIGINT/SIGTERM、Windows Ctrl+C/服务停止）→ 优雅关闭流程：
    - 停止接收新 RPC；
    - 取消并等待同步任务（中断安全，见 05）；
@@ -77,6 +77,7 @@ start_on_login = false      # 由安装器/服务管理；Linux 由 systemd enab
 minimize_to_tray = true     # Windows Tauri
 log_level = "info"
 attr_ttl_ms = 1000
+trust_this_machine = false  # 信任本机：保存解锁密码，开机自启动时自动解锁并挂载上次的盘符/挂载点
 
 [web]
 enabled = true
@@ -114,7 +115,7 @@ default_gid = 1000
 
 ### 2.4 关键：凭据与密钥存储
 
-- 系统 keyring 键：`filebox:vault:<vault_id>:password`（仅用户显式“记住密码”时写入）与 `filebox:remote:<target_id>:secret`。
+- 系统 keyring 键：`filebox.vault` 服务下的 `<vault_id>`（仅开启“信任本机”或用户显式“记住密码”时写入；Windows 凭据管理器，Unix/测试环境回退到 0600 的 `data/vault_secrets.json`）与 `filebox.sync` 服务下的同步账户凭据。
 - 未勾选记住密码：解锁密码只存在 daemon 内存会话中，daemon 退出即失；GUI 每次启动需输入（若 daemon 仍在运行且已解锁则可直接使用）。
 - 主密钥永不写入 keyring；仅保存解锁密码（可选）或由密码派生实时解封。
 

@@ -31,6 +31,7 @@ use tokio::task::JoinHandle;
 use crate::error::DaemonError;
 use crate::events::EventBus;
 use crate::state::AppState;
+use crate::vault_secret::keyring_enabled;
 
 fn default_true() -> bool {
     true
@@ -245,30 +246,6 @@ impl CredentialsFile {
 }
 
 const KEYRING_SERVICE: &str = "filebox.sync";
-
-/// Whether sync account credentials should be stored in the OS credential
-/// manager instead of the fallback `credentials.json` file.
-///
-/// Test/temporary homes stay on the isolated file fallback so automated tests
-/// never touch the real user keyring; production Windows installs use the
-/// Windows Credential Manager. Unix services without an unlocked session use
-/// the 0600 fallback file.
-fn keyring_enabled(paths: &AppPaths) -> bool {
-    if let Ok(value) = std::env::var("FILEBOX_KEYRING") {
-        if value == "0" || value.eq_ignore_ascii_case("false") {
-            return false;
-        }
-        if value == "1" || value.eq_ignore_ascii_case("true") {
-            return cfg!(windows);
-        }
-    }
-    if !cfg!(windows) {
-        return false;
-    }
-    let root = paths.root();
-    let temp = std::env::temp_dir();
-    !root.starts_with(&temp)
-}
 
 #[cfg(windows)]
 fn keyring_entry(account_id: &str) -> Result<keyring::Entry, keyring::Error> {
@@ -1780,6 +1757,12 @@ async fn run_target_once(
     }
 }
 
+/// Debounce window for local VFS change events before triggering a sync run.
+///
+/// Each new change event restarts the window so bursts of edits coalesce into
+/// one sync run instead of uploading on every write.
+const LOCAL_CHANGE_DEBOUNCE: Duration = Duration::from_secs(20);
+
 /// Exponential backoff for retrying a failed round (15s .. 15min).
 fn worker_retry_delay(failures: u32) -> Duration {
     let exponent = failures.saturating_sub(1).min(6);
@@ -1818,7 +1801,7 @@ async fn worker_loop(
                     Some(WorkerCommand::Stop) | None => break,
                     Some(WorkerCommand::Run) => pending_run = true,
                     Some(WorkerCommand::LocalChange) => {
-                        debounce = Some(Instant::now() + Duration::from_secs(3));
+                        debounce = Some(Instant::now() + LOCAL_CHANGE_DEBOUNCE);
                     }
                     Some(WorkerCommand::Pause) => {
                         paused = true;
@@ -1904,7 +1887,7 @@ async fn worker_loop(
                 match command {
                     WorkerCommand::Run => pending_run = true,
                     WorkerCommand::LocalChange => {
-                        debounce = Some(Instant::now() + Duration::from_secs(3));
+                        debounce = Some(Instant::now() + LOCAL_CHANGE_DEBOUNCE);
                     }
                     WorkerCommand::Pause => {
                         paused = true;

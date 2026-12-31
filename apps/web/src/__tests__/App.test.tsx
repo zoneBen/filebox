@@ -139,9 +139,15 @@ describe("FileBox desktop UI flows", () => {
 
     const logLevel = screen.getByLabelText("日志级别");
     await user.selectOptions(logLevel, "debug");
+    const trustMachine = screen.getByLabelText("信任本机（开机自动解锁并挂载上次的盘符）");
+    expect(trustMachine).not.toBeChecked();
+    await user.click(trustMachine);
     await user.click(screen.getByRole("button", { name: "保存配置" }));
     expect(await screen.findByText("配置已保存")).toBeInTheDocument();
     expect(state.config.log_level).toBe("debug");
     expect(state.config.language).toBe("zh-CN");
+    expect(state.config.trust_this_machine).toBe(true);
+    const lastUpdate = state.calls.filter((call) => call.method === "config.update").pop();
+    expect(lastUpdate?.params).toMatchObject({ trust_this_machine: true });
   });
 });
